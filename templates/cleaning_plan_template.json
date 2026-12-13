@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0",
+  "case_id": "REPLACE_WITH_CASE_ID",
+  "tables": [
+    {
+      "id": "table1",
+      "path": "raw/table1.csv",
+      "format": "csv",
+      "encoding": "utf-8",
+      "mojibake_from": null,
+      "header": true,
+      "primary_key": ["sample_id"],
+      "dedup_keep": "first",
+      "fields": [
+        {
+          "name": "concentration",
+          "dtype": "float",
+          "unit_in": "mg/L",
+          "unit_out": "ug/mL",
+          "factor": 1.0,
+          "precision": 3,
+          "missing": ["", "-999", "NA"],
+          "not_detected": ["nd", "not detected"],
+          "below_lod": ["<LOD", "<0.01"],
+          "true_zero": ["0", "0.0"],
+          "range": [0.0, 150.0]
+        }
+      ]
+    }
+  ]
+}
