@@ -1,0 +1,180 @@
+---
+name: statistical-analysis
+description: >-
+  Reproducible statistical analysis and interpretation of research data (SQLite
+  databases or CSV tables): data-quality checks, descriptive statistics,
+  normality and equal-variance assumption checks, parametric or non-parametric
+  inference with effect sizes and confidence intervals, multiple-comparison
+  correction, and plain-language interpretation. Trigger on: statistical analysis,
+  group comparison, t-test, ANOVA, Kruskal-Wallis, correlation, regression,
+  effect size, confidence interval, hypothesis test, interpret results, describe
+  data, compare groups, analyze the dataset.
+---
+
+# Statistical Analysis & Interpretation
+
+Deterministic, auditable statistics for tabular research data. It turns a dirty
+table (missing values, outliers, duplicates, a SQLite database or CSV export)
+into a reproducible statistical result: descriptive statistics, a correctly
+chosen test with its assumptions checked, an effect size with a confidence
+interval, and a plain-language interpretation that separates statistical
+significance from practical importance.
+
+## When to use
+
+- The case provides tabular data (SQLite database and/or CSV) plus a data
+  dictionary or field descriptions.
+- The task asks to describe data, compare groups, test a hypothesis, quantify an
+  association, or interpret results.
+
+## Hard rules (do not violate)
+
+1. Read the actual files. Never assume content from file names, labels, or the
+   topic's domain.
+2. Never overwrite the original input. Work on a copy.
+3. Check assumptions before choosing a test (normality, equal variance); never
+   force a parametric test onto non-normal small samples.
+4. Always report an effect size and a confidence interval with a p-value. A p-value
+   alone is not a result; `p < alpha` is not "proved effective".
+5. Report missing/outlier/duplicate handling explicitly: how many rows were
+   dropped or flagged and why. Never silently treat missing as zero.
+6. Correct for multiple comparisons; do not "shop" for significance by switching
+   methods.
+7. State units and significant figures for every statistic.
+8. Do not fabricate data, software state, or benchmark scores. A partial result
+   must say what it could not do.
+9. Determinism: no random sampling unless the plan sets a seed; record versions,
+   hashes, and the exact command so another person can rerun the same numbers.
+
+## Inputs (read at start)
+
+- `/input/case.json` — `case_id`, task description, data source paths, the data
+  dictionary, and the `output_contract` (if present).
+- `/input/task.md` — the case's task instructions.
+- Data: a SQLite database (`.db` / `.sqlite`) and/or CSV/TSV tables.
+- A data dictionary: field names, semantics, units, types, and which field is the
+  group/class variable versus a numeric measurement.
+
+## Workflow
+
+### Phase 0 — Inventory and snapshot
+
+1. List every input file with size and SHA-256 hash.
+2. Read `/input/case.json`; record `case_id`, data source, and `output_contract`.
+3. Copy inputs under `/app/work/raw/`; work only on copies.
+
+### Phase 1 — Read and understand
+
+1. Read the dictionary and field semantics. Determine each column's role:
+   - numeric / continuous (measurement),
+   - categorical / group (the factor whose levels are compared),
+   - identifier (not analyzed),
+   - target (for regression / prediction tasks).
+2. Load the data. For SQLite, enumerate tables and columns (`PRAGMA table_info`);
+   for CSV, sniff delimiter and read cells as text to preserve precision.
+
+### Phase 2 — Data quality
+
+1. Count missing values per column; do not silently fill them.
+2. Detect outliers (1.5×IQR rule) and report them; keep them but state whether
+   they enter the analysis.
+3. Detect exact duplicate rows and remove them (record how many). Near-duplicates
+   are flagged, not silently merged.
+4. Record every cleaning decision in a change log.
+
+### Phase 3 — Descriptive statistics
+
+For every numeric variable (overall, and per group when a group variable exists):
+n, mean, SD, median, min, max, Q1, Q3, skew, kurtosis — each with its unit.
+
+### Phase 4 — Assumption checks
+
+For each group comparison:
+- Normality: Shapiro–Wilk per group (n ≥ 3).
+- Equal variance: Levene's test.
+
+Record the results; they drive the test choice in Phase 5.
+
+### Phase 5 — Inference (choose by design)
+
+- **Two groups, numeric outcome**:
+  - both normal + equal variance → Student's t-test;
+  - both normal + unequal variance → Welch's t-test;
+  - non-normal → Mann–Whitney U.
+- **Three or more groups, numeric outcome**:
+  - normal + equal variance → one-way ANOVA, then Tukey HSD post-hoc;
+  - otherwise → Kruskal–Wallis, then Dunn's test with Bonferroni.
+- **Two numeric variables** (association): Pearson r (with Fisher-z 95% CI);
+  if non-normal → Spearman ρ.
+- **One numeric target vs numeric predictors** (regression): simple linear
+  regression per predictor — slope, intercept, R², p, 95% CI for the slope.
+
+Apply multiple-comparison correction to post-hoc p-values.
+
+### Phase 6 — Effect sizes and confidence intervals
+
+Report a design-matched effect size with its 95% CI:
+- Cohen's d for two-group mean differences (0.2 small / 0.5 medium / 0.8 large);
+- η² for ANOVA (0.01 / 0.06 / 0.14) or ε² for Kruskal–Wallis;
+- Pearson r as its own effect size;
+- mean differences and slopes with their CIs.
+
+### Phase 7 — Interpretation
+
+Translate each result into a sentence a researcher can act on:
+statistically significant or not (at the stated α), the estimated effect size and
+its direction, the CI (as a range for the estimate, not the range of individuals),
+and the remaining uncertainty. Distinguish statistical significance from
+practical importance. Flag assumptions that failed and what that implies.
+
+### Phase 8 — Write outputs under `/app/output`
+
+- `result.json` — all fields from the case's `output_contract` (if present), plus
+  `case_id`, `status`, `data_quality`, `analyses`, `provenance`, `uncertainty`,
+  `exceptions`.
+- `report.md` — human-readable report.
+- `analysis.json` — machine-readable full analysis.
+- `provenance.json` — input hashes, script version, α, run command.
+- `plots/` — boxplots (group comparisons) or scatter plots (regression), when
+  matplotlib is available.
+
+## Output contract
+
+`result.json` must contain `case_id` and every field the case's `output_contract`
+declares. When the case declares no contract, use:
+
+```json
+{
+  "case_id": "…",
+  "status": "success | partial | failed",
+  "data_quality": {},
+  "analyses": [],
+  "provenance": {},
+  "uncertainty": [],
+  "exceptions": []
+}
+```
+
+## Exception handling
+
+- **Sample too small / zero variance in a group** → report; do not run a test that
+  is undefined.
+- **Assumptions fail** → use the non-parametric alternative; say so.
+- **High missingness** → report the proportion; do not impute silently.
+- **Unknown units / ambiguous field type** → ask or mark, never guess.
+- **Database connection failure / missing table** → record the error; continue
+  with readable inputs.
+
+## Minimal example (illustrative, not a real case result)
+
+See `examples/minimal_example.md`.
+
+## Using the bundled script
+
+`scripts/analyze.py` runs the whole pipeline deterministically from a machine-
+readable `analysis_plan.json` (data source, group/target/predictors, α, dedup).
+The agent reads the case and dictionary, writes the plan, then runs:
+
+```bash
+python3 scripts/analyze.py --plan analysis_plan.json --work-dir /app/work --out /app/output
+```

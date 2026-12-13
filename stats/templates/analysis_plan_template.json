@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "case_id": "REPLACE_WITH_CASE_ID",
+  "data": {
+    "kind": "sqlite",
+    "path": "raw/data.db",
+    "table": "REPLACE_WITH_TABLE_NAME",
+    "delimiter": ","
+  },
+  "group_col": "REPLACE_OR_NULL",
+  "target_col": "REPLACE_OR_NULL",
+  "predictors": ["REPLACE_OR_EMPTY"],
+  "numeric_cols": ["REPLACE_OR_EMPTY"],
+  "alpha": 0.05,
+  "dedup": true
+}
