@@ -17,7 +17,8 @@ python3 scripts/deck_workspace.py -w deck_ws init --outline deck_outline.json
 ```
 
 `deck_outline.json` has one claim per slide, evidence (paper locations), figure
-references with `mode: redraw|cite`, and speaker notes.
+references with `mode: redraw|cite` and an optional `image` path, and speaker
+notes.
 
 ## 3. Apply the edit and commit
 
@@ -29,22 +30,31 @@ python3 scripts/deck_workspace.py -w deck_ws commit \
   --outline deck_outline_v2.json --message "compress s1, audience->reviewers"
 ```
 
-The commit returns a per-slide diff, e.g.:
+The commit returns a per-slide diff covering title/claim/bullets/notes/
+**figures**/evidence, e.g.:
 
 ```json
-{"changed_slides": [{"slide": "s1", "title": "Problem",
-  "changes": [{"field": "bullets", "before": ["Task P is important because R", "Current methods fail when C holds", "C is common in practice"],
-               "after": ["Task P is important because R", "Current methods fail when C holds"]}]}]}
+{"changed_slides": [
+  {"slide": "s1", "changes": [{"field": "bullets", "before": ["…","…","…"], "after": ["…","…"]}]},
+  {"slide": "s3", "changes": [{"field": "figures", "before": [], "after": [{"ref": "Fig. 3", "image": "figs/fig3.png", "mode": "cite"}]}]}]}
 ```
 
-## 4. Build and export
+## 4. Inspect template, build, verify
 
 ```bash
+python3 scripts/inspect_template.py template.pptx -o template_report.json
 python3 scripts/build_deck.py --outline deck_outline_v2.json \
-  --template template.pptx --output /app/output/deck.pptx
+  --template template.pptx --output /app/output/deck.pptx --work-dir /app/work
+python3 scripts/check_deck.py /app/output/deck.pptx \
+  --template-report template_report.json --min-font-pt 14 -o deck_check.json
+python3 scripts/check_export.py --deck /app/output/deck.pptx --pdf /app/output/deck.pdf \
+  -o export_check.json
 ```
 
-then render `deck.pdf` with the office renderer and check for overflow/clipping.
+The figure with an `image` path is inserted proportionally; a missing image
+becomes a labelled placeholder plus a recorded exception. `deck.summary.json`
+flags any notes that merely repeat bullets; `deck.layout_map.json` records the
+per-slide master/layout inheritance.
 
 ## 5. Iterate / roll back
 
@@ -56,9 +66,10 @@ python3 scripts/deck_workspace.py -w deck_ws log
 
 ## 6. Outputs
 
-- `deck.pptx`, `deck.pdf`, `deck.evidence_map.json`, `deck.summary.json`.
+- `deck.pptx`, `deck.pdf`, `deck.evidence_map.json`, `deck.layout_map.json`,
+  `deck.summary.json`, `template_report.json`, `deck_check.json`, `export_check.json`.
 - `versions/v1.json`, `versions/v2.json`, `diffs/v1_v2.json`, `history.json`.
 - `result.json` with `case_id`, `status`, `deck`, `evidence_map`, `versions`, `render`.
 
-Every revision is recoverable and every change is diffable, so a multi-round
-edit never loses the previous version or the reason for the change.
+Every revision is recoverable, every change (including figure swaps) is
+diffable, and the export is machine-checked against the deck.

@@ -19,7 +19,7 @@ import json
 import sys
 from pathlib import Path
 
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.1.0"
 
 
 def now_iso():
@@ -56,6 +56,9 @@ def diff_outline(a, b):
             bb = [b.get("text", b) if isinstance(b, dict) else b for b in sb.get("bullets", [])]
             if ba != bb:
                 field_changes.append({"field": "bullets", "before": ba, "after": bb})
+            if sa.get("figures") != sb.get("figures"):
+                field_changes.append({"field": "figures", "before": sa.get("figures"),
+                                      "after": sb.get("figures")})
             if sa.get("evidence") != sb.get("evidence"):
                 field_changes.append({"field": "evidence", "before": sa.get("evidence"),
                                       "after": sb.get("evidence")})

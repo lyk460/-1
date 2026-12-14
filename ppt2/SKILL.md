@@ -87,24 +87,42 @@ python3 scripts/deck_workspace.py -w /app/work/deck_ws commit \
 ```
 
 The commit produces a per-slide diff (added/removed slides, changed
-title/claim/bullets/notes/evidence). Review the diff before proceeding.
+title/claim/bullets/notes/**figures**/evidence). Review the diff before
+proceeding — it is the audit trail for "what did this edit actually change".
 
-### Phase 3 — Build the deck
+### Phase 3 — Inspect the template and build the deck
 
 ```bash
+python3 scripts/inspect_template.py /app/work/template.pptx -o template_report.json
 python3 scripts/build_deck.py --outline deck_outline_v2.json \
-  --template /app/work/template.pptx --output /app/output/deck.pptx
+  --template /app/work/template.pptx --output /app/output/deck.pptx \
+  --work-dir /app/work
 ```
 
 `--template blank` creates a default deck. The script fills titles, leveled
-bullets, figure references, and speaker notes, then re-opens the file to verify
-the declared slides and notes. It writes `deck.evidence_map.json` and
-`deck.summary.json`.
+bullets, **figure images** (an outline figure with an `image` path is inserted
+proportionally — never stretched; a missing image becomes a labelled
+placeholder plus a recorded exception), and speaker notes. It picks a real body
+layout (OBJECT/BODY placeholder), respects per-slide `layout` overrides and
+`min_font_pt`, then re-opens the file to verify slides, notes, and that **no
+notes merely repeat the bullets** (`notes_distinct_from_bullets`). It writes
+`deck.evidence_map.json`, `deck.summary.json`, and `deck.layout_map.json` — the
+per-slide master/layout/placeholder inheritance record.
 
 ### Phase 4 — Export and check
-Render a PDF preview with the office renderer. Check: no overflow, no clipped
-figures, fonts intact, slide count matches. If a page broke, fix the outline and
-re-commit (so the fix is versioned too).
+Render a PDF preview with the office renderer, then verify deck and export:
+
+```bash
+python3 scripts/check_deck.py /app/output/deck.pptx \
+  --template-report template_report.json --min-font-pt 14 -o /app/output/deck_check.json
+python3 scripts/check_export.py --deck /app/output/deck.pptx \
+  --pdf /app/output/deck.pdf -o /app/output/export_check.json
+```
+
+`check_deck.py`: overflow estimate, fonts on theme, layouts from the template,
+font-size floor. `check_export.py`: PDF pages = slides, aspect unchanged, fonts
+embedded, no pictures lost, no blank text page. If a page broke, fix the
+outline and re-commit (so the fix is versioned too).
 
 ### Phase 5 — Iterate and roll back
 For each round, commit a new version. To undo a bad edit:
@@ -120,7 +138,9 @@ changed. The current version is always `/app/work/deck_ws/current.json`.
 - `deck.pptx` — editable deck (current version).
 - `deck.pdf` — rendered preview.
 - `deck.evidence_map.json` — per-slide source locations.
+- `deck.layout_map.json` — per-slide template inheritance record.
 - `deck.summary.json` — slide/notes/evidence coverage + checks.
+- `template_report.json`, `deck_check.json`, `export_check.json`.
 - `versions/`, `diffs/`, `history.json` — the iteration record.
 - `result.json` — `case_id` + `output_contract` fields + `status`, `deck`,
   `evidence_map`, `versions`, `render`, `uncertainty`, `exceptions`.
@@ -146,19 +166,28 @@ declares. When no contract is declared, use:
 ## Exception handling
 
 - **Figure is a bitmap / cannot be redrawn** → set `mode: "cite"` and use the
-  original image; never fake the data.
+  original image; never fake the data. If the image file itself is missing,
+  insert a labelled placeholder and record the exception — no silent hole.
 - **Template has too few placeholders** → use the closest layout and record the
   deviation.
 - **A slide overflows / font missing** → split/shorten; keep the template font;
   record the substitution.
 - **Edit changes the wrong slide** → check the diff; roll back and re-apply.
+- **Export drops fonts/images/pages** → `check_export.py` names which; redo the
+  export when cheap, otherwise record and deliver with `status: partial`.
 - **Render fails** → keep the editable source and report the failure.
 - **Slide count over the limit** → move supporting detail into notes.
 
 ## Using the bundled tools
 
-- `scripts/deck_workspace.py` — versioning: `init`, `commit`, `diff`, `rollback`, `log`.
-- `scripts/build_deck.py --outline <json> --template <template.pptx|blank> --output <deck.pptx>`
+- `scripts/deck_workspace.py` — versioning: `init`, `commit`, `diff`, `rollback`, `log`
+  (per-slide diff covers title/claim/bullets/notes/figures/evidence).
+- `scripts/inspect_template.py <template.pptx> -o template_report.json`
+- `scripts/build_deck.py --outline <json> --template <template.pptx|blank> --output <deck.pptx> --work-dir <dir>`
+  (proportional figure insertion; also writes `deck.layout_map.json` and flags
+  notes that repeat bullets)
+- `scripts/check_deck.py <deck.pptx> --template-report template_report.json --min-font-pt 14 -o deck_check.json`
+- `scripts/check_export.py --deck <deck.pptx> --pdf <deck.pdf> -o export_check.json`
 - Dependencies: `python-pptx` (`pip install python-pptx` if missing).
 
 See `examples/minimal_example.md` for a complete call and illustrative output.
