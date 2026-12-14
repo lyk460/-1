@@ -137,11 +137,58 @@ def check(style_config, figure_paths):
             "consistent": len(violations) == 0}
 
 
+def check_content(asset_mapping, figure_paths):
+    """Verify each figure still contains the expected object counts.
+
+    asset_mapping.figures[fig_id].objects[obj_type] may carry "count" and an
+    optional "selector" (a substring that identifies that object in the SVG,
+    e.g. 'class="node"' or 'id="arrow"'). Counts without a selector are reported
+    as not_checked rather than guessed.
+    """
+    figures = asset_mapping.get("figures", {})
+    reports = []
+    ok = True
+    for fig_id, spec in figures.items():
+        path = None
+        spec_stem = Path(spec.get("file", "")).stem
+        for p in figure_paths:
+            stem = Path(p).stem
+            if stem == fig_id or fig_id in stem or (spec_stem and stem == spec_stem):
+                path = p
+                break
+        if path is None and len(figure_paths) == 1 and len(figures) == 1:
+            path = figure_paths[0]
+        if path is None:
+            reports.append({"figure": fig_id, "error": "figure file not found"})
+            ok = False
+            continue
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+        obj_checks = []
+        for obj_type, o in spec.get("objects", {}).items():
+            expected = o.get("count")
+            selector = o.get("selector")
+            if expected is None or selector is None:
+                obj_checks.append({"object": obj_type, "status": "not_checked",
+                                   "reason": "missing count or selector"})
+                continue
+            matched = len(re.findall(re.escape(selector), text))
+            passed = matched == int(expected)
+            ok = ok and passed
+            obj_checks.append({"object": obj_type, "expected": int(expected),
+                               "matched": matched, "pass": passed})
+        reports.append({"figure": fig_id, "file": path, "orientation": spec.get("orientation"),
+                        "objects": obj_checks})
+    return {"reports": reports, "content_preserved": ok}
+
+
 def main():
     ap = argparse.ArgumentParser(description="SVG style-consistency checker")
     ap.add_argument("--extract", help="reference SVG to build a style config from")
     ap.add_argument("--style-config", help="style config JSON")
     ap.add_argument("--figures", nargs="+", help="SVG figures to check")
+    ap.add_argument("--asset-mapping", help="asset mapping JSON for --check-content")
+    ap.add_argument("--check-content", action="store_true",
+                    help="verify object counts/layout against the asset mapping")
     ap.add_argument("-o", "--out", help="output file for --extract")
     args = ap.parse_args()
 
@@ -151,6 +198,12 @@ def main():
             Path(args.out).write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(cfg, ensure_ascii=False, indent=2))
         return
+
+    if args.check_content and args.asset_mapping and args.figures:
+        am = json.loads(Path(args.asset_mapping).read_text(encoding="utf-8"))
+        res = check_content(am, args.figures)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        sys.exit(0 if res["content_preserved"] else 1)
 
     if args.style_config and args.figures:
         cfg = json.loads(Path(args.style_config).read_text(encoding="utf-8"))

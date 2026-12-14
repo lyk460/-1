@@ -8,7 +8,8 @@
       "objects": {
         "REPLACE_OBJECT_TYPE": {
           "asset": "assets/REPLACE_ASSET.svg",
-          "count": "REPLACE_COUNT"
+          "count": "REPLACE_COUNT",
+          "selector": "REPLACE_substring_identifying_this_object_in_the_svg"
         }
       }
     }

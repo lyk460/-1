@@ -4,60 +4,54 @@
 > test-case result; real results are produced by the evaluator on the platform's
 > fixed cases.
 
-## 1. Input (synthetic)
-
-A three-figure series about a cell + antibody, with a reference figure `fig1.svg`:
-
-- `fig1.svg` (reference): cell (fill `#F2F2F2`, stroke `#404040`), nucleus (fill
-  `#0072B2`), antibody (fill `#E69F00`), label text `Arial` 10pt.
-- `fig2.svg`: same objects, different arrangement (should be restyled to match).
-- `fig3.svg`: same objects but nucleus drawn in `#FF0000` (a style violation).
-
-## 2. Extract the style spec from the reference
+## 1. Seed the style spec from a reference figure
 
 ```bash
-python3 scripts/validate_style.py --extract fig1.svg -o style_config.json
+python3 scripts/validate_style.py --extract reference.svg -o style_config.json
 ```
 
-yields a `style_config.json` with:
+Then add `objects` (fill/stroke/rule per object type) and `layout` by hand.
+
+## 2. Author the color map from the case's style rules
 
 ```json
-{
-  "schema_version": "1.0",
-  "palette": ["#000000", "#0072b2", "#404040", "#e69f00", "#f2f2f2", "#ffffff"],
-  "fonts": ["Arial", "font-size:10"],
-  "stroke_widths": [1.0, 1.2],
-  "source": "fig1.svg"
-}
+{ "#ff0000": "#0072b2", "#00ff00": "#e69f00" }
 ```
 
-Then add the `objects` and `layout` fields (cell/nucleus/antibody rendering rules
-and asset references) from the case dictionary.
-
-## 3. Generate / restyle each figure
-
-Call the image-generation model with `templates/figure_prompt_template.md` filled
-in — Block A (style) identical for all three figures, Block B (content) per
-figure with its object count and orientation preserved.
-
-## 4. Check consistency
+## 3. Restyle an existing figure in place
 
 ```bash
-python3 scripts/validate_style.py --style-config style_config.json \
-  --figures fig1.svg fig2.svg fig3.svg
+python3 scripts/restyle_figure.py --restyle fig1.svg \
+  --color-map color_map.json --style-config style_config.json \
+  -o figures/fig1.svg --report reports/fig1.restyle.json
 ```
 
-`fig1` + `fig2` report `consistent: true`; `fig3` reports the violation
-`color not in palette: #ff0000`, which is then fixed by recoloring the nucleus to
-`#0072B2` and re-running the check.
+Illustrative report:
 
-## 5. Outputs
+```json
+{ "nodes_before": 4, "nodes_after": 4, "structure_preserved": true,
+  "recolored_attributes": 2, "font_family_normalized": 1,
+  "font_size_normalized": 1, "stroke_width_normalized": 2,
+  "unmapped_colors": ["#000000"] }
+```
 
-- `figures/*.svg` (editable) + `*.png` previews.
-- `style_config.json` (reusable spec).
-- `asset_mapping.json` (object → asset, per figure).
-- `result.json` (`case_id`, `status`, `figures`, `style_config`, `asset_mapping`,
-  `uncertainty`, `exceptions`).
+## 4. Verify style and content
 
-A new figure added later reuses the same `style_config.json`, the same prompt
-Block A, and the same checker — so the series stays one family.
+```bash
+python3 scripts/validate_style.py --style-config style_config.json --figures figures/*.svg
+# -> { "violations": [], "consistent": true }
+
+python3 scripts/validate_style.py --check-content \
+  --asset-mapping asset_mapping.json --figures figures/*.svg
+# -> { "objects": [{ "object": "node", "expected": 2, "matched": 2, "pass": true }],
+#      "content_preserved": true }
+```
+
+## 5. Deliver
+
+`figures/*.svg` + PNG previews, `style_config.json`, `asset_mapping.json`,
+`color_map.json`, `reports/`, and `result.json` with `case_id`, `status`,
+`figures`, `style_config`, `asset_mapping`, `uncertainty`, `exceptions`.
+
+The restyle report proves the structure was preserved; the two checks prove the
+series is style-consistent and the content counts still match.

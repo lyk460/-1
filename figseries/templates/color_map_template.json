@@ -1,0 +1,8 @@
+{
+  "schema_version": "1.0",
+  "series_id": "REPLACE_WITH_SERIES_ID",
+  "color_map": {
+    "REPLACE_OLD_COLOR": "REPLACE_NEW_COLOR"
+  },
+  "note": "Maps every old fill/stroke color to its new series color. Keys and values accept hex (#RGB/#RRGGBB), rgb(...), or named colors."
+}
