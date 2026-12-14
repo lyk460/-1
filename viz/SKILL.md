@@ -61,6 +61,19 @@ Read the dictionary. Classify every column: continuous, categorical (nominal or
 ordinal), datetime, or identifier. Identify the analysis purpose: distribution,
 comparison, correlation, trend, or composition.
 
+Get a machine-generated recommendation first — it classifies the columns from
+the actual data and proposes charts with reasons and rejected alternatives:
+
+```bash
+python3 scripts/visualize.py --plan visualization_plan.json --work-dir /app/work \
+  --out /app/work --recommend --purpose comparison
+```
+
+Compare the recommendation against the case task and the dictionary; the
+dictionary wins when they disagree (a low-cardinality integer column is a group
+only if the dictionary says so). Write the chosen figures into
+`visualization_plan.json`.
+
 ### Phase 2 — Data definition
 Count missing, outliers (1.5×IQR), and exact-duplicate rows; state how each is
 handled. Reuse the statistics Skill's assumption checks (normality, equal
@@ -98,23 +111,39 @@ Record the recommendation AND the reason the alternatives were rejected.
 ### Phase 6 — Readability
 Font size >= 7 pt after scaling to a single column (about 3.3–3.5 in); remove
 top/right spines; light grid only where it helps; colorblind-safe palette
-(Okabe-Ito for categories, viridis for magnitude); grayscale-check by comparing
-neighboring categories.
+(Okabe-Ito for categories, viridis for magnitude). The engine records a
+per-figure `grayscale` check (adjacent-pair luminance gaps). More than 8
+categories → labels are rotated automatically; consider faceting or sorting by
+value. Multi-panel figures carry a bold panel letter (A, B, …) via `panel`.
 
 ### Phase 7 — Export
-- Vector: PDF (and SVG when requested) with embedded fonts.
+- Vector: PDF (and SVG when requested) with Type-42 (TrueType) embedded fonts.
 - Raster preview: PNG at >= 300 dpi.
 - Size to the target column width; state the width/dpi in provenance.
 
 ### Phase 8 — Verify and report
-Check each element against the source: axis ticks/units, series↔legend
-correspondence, error-bar magnitude, significance marks, color scale range,
-panel labels. Write under `/app/output`:
+Run the figure-to-source consistency checker — it re-opens the outputs and
+verifies, without re-rendering, that figure files exist, recorded per-group n
+and means match the source table, captions state the error-bar definition and
+the test, the export spec meets publication minimums, and no failed figure
+hides under `status: success`:
 
-- `result.json` — `case_id` + `output_contract` fields, `figures`, `provenance`,
-  `uncertainty`, `exceptions`.
-- `report.md` — human-readable report with captions and file locations.
-- `provenance.json` — input hash, script version, export spec, run command.
+```bash
+python3 scripts/verify_figures.py --plan visualization_plan.json \
+  --work-dir /app/work --out-dir /app/output -o /app/output/verify.json
+```
+
+Fix cheap violations; record the rest in `result.json.exceptions`. Write under
+`/app/output`:
+
+- `result.json` — `case_id` + `output_contract` fields, `figures`,
+  `data_quality` (missing/duplicates/outliers + handling), `provenance`,
+  `uncertainty`, `exceptions`. A failed figure makes `status: partial` — never
+  `success`.
+- `report.md` — panel-lettered report with captions and file locations.
+- `provenance.json` — input hash, script version, export spec (dpi, size,
+  font embedding), run command.
+- `verify.json` — the consistency-check report.
 - `figures/` — the PDF/PNG (and SVG) files.
 
 ## Output contract
@@ -135,24 +164,33 @@ declares. When no contract is declared, use:
 
 ## Exception handling
 
-- **Missing/outlier/duplicate** → state the counts and the handling; never silently
-  treat missing as zero.
-- **Too few samples for a test** → plot descriptive only; do not draw a test that
-  is undefined.
+- **Missing/outlier/duplicate** → counted in `data_quality` with the handling
+  statement; never silently treat missing as zero.
+- **Too few samples for a test (a group has n<3)** → plot descriptive only; the
+  figure records `not run` with the reason instead of an undefined test.
 - **Assumptions fail** → use the non-parametric test and say so in the caption.
-- **Too many categories** → sort/facet/aggregate; state the choice.
+- **Too many categories** → labels rotate automatically; state when you facet,
+  sort, or aggregate instead.
+- **Datetime x axis** → parsed and sorted automatically; label the axis with the
+  time unit.
+- **A figure fails to build** → `status: partial`, the failing figure and error
+  are named in `exceptions`/`uncertainty`; other figures still deliver.
 - **Missing CJK font / font embedding failure** → record it; fall back to an
   embedded-font PDF and note the limitation.
 - **Export failure / permission denied** → keep partial outputs and report.
 
-## Using the bundled script
+## Using the bundled scripts
 
 `scripts/visualize.py` renders the whole pipeline from a `visualization_plan.json`
-(data source, figure list with type/x/y/units/errorbar, export spec). The agent
-reads the case and dictionary, writes the plan, then runs:
+(data source, figure list with type/x/y/units/errorbar/panel, export spec), and
+`scripts/verify_figures.py` audits the result against the source data:
 
 ```bash
 python3 scripts/visualize.py --plan visualization_plan.json --work-dir /app/work --out /app/output
+python3 scripts/visualize.py --plan visualization_plan.json --work-dir /app/work \
+  --out /app/work --recommend --purpose comparison      # chart recommendation only
+python3 scripts/verify_figures.py --plan visualization_plan.json --work-dir /app/work \
+  --out-dir /app/output -o /app/output/verify.json      # consistency audit
 ```
 
 See `examples/minimal_example.md` for a complete call and illustrative output.

@@ -13,6 +13,7 @@
       "type": "bar",
       "x": "REPLACE_GROUP_COLUMN",
       "y": "REPLACE_NUMERIC_COLUMN",
+      "panel": "A",
       "xlabel": "Group",
       "ylabel": "Value",
       "xunit": "",

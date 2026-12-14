@@ -53,6 +53,9 @@ plt.rcParams["ytick.labelsize"] = 7
 plt.rcParams["axes.linewidth"] = 0.6
 plt.rcParams["xtick.major.width"] = 0.6
 plt.rcParams["ytick.major.width"] = 0.6
+# Publication export: embed TrueType (Type 42) fonts, not Type 3 glyph programs.
+plt.rcParams["pdf.fonttype"] = 42
+plt.rcParams["ps.fonttype"] = 42
 
 
 def sha256_file(path: Path) -> str:
@@ -76,6 +79,47 @@ def try_float(x):
             return float(s.replace(",", ""))
         except ValueError:
             return None
+
+
+_DATE_FORMATS = ["%Y-%m-%d", "%Y/%m/%d", "%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S",
+                 "%Y-%m-%dT%H:%M:%S", "%d.%m.%Y", "%m/%d/%Y"]
+
+
+def try_datetime(x):
+    """Parse a datetime/date string; return datetime.datetime or None."""
+    if x is None:
+        return None
+    s = str(x).strip()
+    if not s:
+        return None
+    for f in _DATE_FORMATS:
+        try:
+            return datetime.datetime.strptime(s, f)
+        except ValueError:
+            continue
+    try:
+        return datetime.datetime.fromisoformat(s)
+    except ValueError:
+        return None
+
+
+def rel_luminance(hex_color):
+    """sRGB relative luminance in [0,1] for grayscale-distinguishability checks."""
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def grayscale_check(n_colors):
+    """Adjacent-pair luminance gaps for the first n_colors of the palette."""
+    pairs = []
+    ok = True
+    for i in range(min(n_colors, len(PALETTE)) - 1):
+        gap = abs(rel_luminance(PALETTE[i]) - rel_luminance(PALETTE[i + 1]))
+        pairs.append({"pair": [PALETTE[i], PALETTE[i + 1]], "luminance_gap": round(gap, 3)})
+        if gap < 0.1:
+            ok = False
+    return {"grayscale_ok": ok, "luminance_gaps": pairs}
 
 
 def fmt_p(p):
@@ -161,40 +205,49 @@ def err_label(errtype):
 
 
 def group_significance(groups, order, alpha=0.05):
-    """Return (overall_p, sig_pairs) with a sensible test choice."""
+    """Return (overall_p, sig_pairs) with a sensible test choice.
+
+    Never draws an undefined test: a group with n<3 makes normality
+    unverifiable, so no significance test is run and the reason is stated.
+    """
     if len(order) < 2:
         return None, []
-    normal = all((stats.shapiro(g)[1] > alpha) for g in groups if len(g) >= 3)
-    if len(order) == 2:
-        a, b = groups[0], groups[1]
-        lev = stats.levene(a, b)
-        if normal:
-            t = stats.ttest_ind(a, b, equal_var=(lev.pvalue > alpha))
-            p = float(t.pvalue)
-            method = "t-test" if lev.pvalue > alpha else "Welch t-test"
-        else:
-            u = stats.mannwhitneyu(a, b, alternative="two-sided")
-            p = float(u.pvalue)
-            method = "Mann-Whitney U"
-        return {"p": p, "method": method}, [{"pair": [order[0], order[1]], "p": p}]
-    lev = stats.levene(*groups)
-    if normal and lev.pvalue > alpha:
-        F = stats.f_oneway(*groups)
-        overall = {"p": float(F.pvalue), "method": "one-way ANOVA"}
-        pairs = []
-        try:
-            tuk = stats.tukey_hsd(*groups)
-            for i in range(len(order)):
-                for j in range(i + 1, len(order)):
-                    pairs.append({"pair": [order[i], order[j]],
-                                  "p": float(tuk.pvalue[i, j])})
-        except Exception:  # noqa: BLE001
+    if any(len(g) < 3 for g in groups):
+        return {"p": None, "method": "not run (a group has n<3; normality unverifiable)"}, []
+    try:
+        normal = all((stats.shapiro(g)[1] > alpha) for g in groups if len(g) >= 3)
+        if len(order) == 2:
+            a, b = groups[0], groups[1]
+            lev = stats.levene(a, b)
+            if normal:
+                t = stats.ttest_ind(a, b, equal_var=(lev.pvalue > alpha))
+                p = float(t.pvalue)
+                method = "t-test" if lev.pvalue > alpha else "Welch t-test"
+            else:
+                u = stats.mannwhitneyu(a, b, alternative="two-sided")
+                p = float(u.pvalue)
+                method = "Mann-Whitney U"
+            return {"p": p, "method": method}, [{"pair": [order[0], order[1]], "p": p}]
+        lev = stats.levene(*groups)
+        if normal and lev.pvalue > alpha:
+            F = stats.f_oneway(*groups)
+            overall = {"p": float(F.pvalue), "method": "one-way ANOVA"}
             pairs = []
+            try:
+                tuk = stats.tukey_hsd(*groups)
+                for i in range(len(order)):
+                    for j in range(i + 1, len(order)):
+                        pairs.append({"pair": [order[i], order[j]],
+                                      "p": float(tuk.pvalue[i, j])})
+            except Exception:  # noqa: BLE001
+                pairs = []
+            return overall, pairs
+        H = stats.kruskal(*groups)
+        overall = {"p": float(H.pvalue), "method": "Kruskal-Wallis"}
+        pairs = dunn_pairs(groups, order)
         return overall, pairs
-    H = stats.kruskal(*groups)
-    overall = {"p": float(H.pvalue), "method": "Kruskal-Wallis"}
-    pairs = dunn_pairs(groups, order)
-    return overall, pairs
+    except Exception as e:  # noqa: BLE001
+        return {"p": None, "method": f"not run ({e})"}, []
 
 
 def dunn_pairs(groups, order):
@@ -260,14 +313,21 @@ def plot_bar(fig, ax, ca, spec):
                   edgecolor="black", linewidth=0.5, error_kw={"linewidth": 0.7})
     ax.set_ylim(0, None)  # no truncated baseline for bars
     _setup_axes(ax, spec, x, y)
+    rotated = False
+    if len(cats) > 8:  # too many categories: rotate instead of cramming
+        for lbl in ax.get_xticklabels():
+            lbl.set_rotation(45)
+            lbl.set_ha("right")
+        rotated = True
     overall, pairs = group_significance(groups, cats)
     n_per = {c: summary(g)["n"] for c, g in zip(cats, groups)}
     annotate = draw_sig(ax, cats, means, errs, pairs) if pairs else ""
     return {"type": "bar", "groups": cats, "n_per_group": n_per,
             "means": {c: round(m, 4) for c, m in zip(cats, means) if m is not None},
             "errorbar": err_label(errtype), "overall_test": overall,
-            "significant_pairs": [p for p in pairs if p["p"] < 0.05],
-            "annotate": annotate}
+            "significant_pairs": [p for p in pairs if p["p"] is not None and p["p"] < 0.05],
+            "annotate": annotate, "labels_rotated": rotated,
+            "grayscale": grayscale_check(len(cats))}
 
 
 def err_label_key(spec):
@@ -318,7 +378,8 @@ def plot_box(fig, ax, ca, spec):
     return {"type": "box", "groups": cats,
             "n_per_group": {c: len(g) for c, g in zip(cats, data)},
             "overall_test": overall,
-            "significant_pairs": [p for p in pairs if p["p"] < 0.05]}
+            "significant_pairs": [p for p in pairs if p["p"] is not None and p["p"] < 0.05],
+            "grayscale": grayscale_check(len(cats))}
 
 
 def plot_violin(fig, ax, ca, spec):
@@ -366,13 +427,28 @@ def plot_scatter(fig, ax, ca, spec):
 
 def plot_line(fig, ax, ca, spec):
     x, y = spec.get("x"), spec.get("y")
-    xs = [try_float(v) for v in ca[x]]
+    xs_num = [try_float(v) for v in ca[x]]
     ys = [try_float(v) for v in ca[y]]
-    order = sorted(range(len(xs)), key=lambda i: (xs[i] is None, xs[i]))
-    ax.plot([xs[i] for i in order], [ys[i] for i in order], marker="o",
+    x_is_datetime = all(v is None for v in xs_num) and any(
+        try_datetime(v) is not None for v in ca[x])
+    if x_is_datetime:
+        xs = [try_datetime(v) for v in ca[x]]
+        pts = [(a, b) for a, b in zip(xs, ys) if a is not None and b is not None]
+        pts.sort(key=lambda t: t[0])
+        ax.plot([p[0] for p in pts], [p[1] for p in pts], marker="o",
+                markersize=3, linewidth=0.9, color=PALETTE[0])
+        fig.autofmt_xdate(rotation=30)
+        ax.set_xlabel((spec.get("xlabel") or str(x)) +
+                      (f" ({spec['xunit']})" if spec.get("xunit") else ""))
+        yl = spec.get("ylabel") or str(y)
+        ax.set_ylabel(yl + (f" ({spec['yunit']})" if spec.get("yunit") else ""))
+        return {"type": "line", "x_kind": "datetime", "n_points": len(pts)}
+    order = sorted(range(len(xs_num)), key=lambda i: (xs_num[i] is None, xs_num[i]))
+    ax.plot([xs_num[i] for i in order], [ys[i] for i in order], marker="o",
             markersize=3, linewidth=0.9, color=PALETTE[0])
     _setup_axes(ax, spec, x, y)
-    return {"type": "line", "n_points": sum(1 for a in xs if a is not None)}
+    return {"type": "line", "x_kind": "numeric",
+            "n_points": sum(1 for a in xs_num if a is not None)}
 
 
 def plot_hist(fig, ax, ca, spec):
@@ -413,6 +489,95 @@ def _is_numeric(vals):
         if try_float(v) is None:
             return False
     return n > 0
+
+
+def data_quality(cols, rows):
+    """Missing / exact-duplicate / outlier counts, stated so nothing is silent."""
+    ca = col_arrays(cols, rows)
+    seen = set()
+    dup = 0
+    for r in rows:
+        key = tuple(r)
+        if key in seen:
+            dup += 1
+        else:
+            seen.add(key)
+    missing = {c: sum(1 for v in ca[c] if str(v).strip() == "") for c in cols}
+    outliers = {}
+    for c in cols:
+        if _is_numeric(ca[c]):
+            x = np.asarray([v for v in (try_float(v) for v in ca[c]) if v is not None],
+                           dtype=float)
+            if len(x) >= 4:
+                q1, q3 = np.percentile(x, [25, 75])
+                iqr = q3 - q1
+                outliers[c] = int(np.sum((x < q1 - 1.5 * iqr) | (x > q3 + 1.5 * iqr)))
+    return {"n_rows": len(rows), "n_exact_duplicates": dup, "missing_per_column": missing,
+            "outliers_iqr_per_column": outliers,
+            "handling": "rows with non-numeric/missing values are dropped per figure only; "
+                        "no row is deleted from the source; counts reported here"}
+
+
+def classify_columns(cols, rows):
+    """continuous / categorical / datetime / identifier per column."""
+    ca = col_arrays(cols, rows)
+    n = len(rows)
+    out = {}
+    for c in cols:
+        vals = [str(v).strip() for v in ca[c]]
+        nonempty = [v for v in vals if v != ""]
+        distinct = len(set(nonempty))
+        if nonempty and all(try_float(v) is not None for v in nonempty):
+            # low-cardinality integers are likely group codes; otherwise treat
+            # integer-valued measurements as continuous (conservative: <=5 levels)
+            if distinct <= 5 and all(float(v).is_integer() for v in nonempty):
+                out[c] = "categorical_numeric"
+            else:
+                out[c] = "continuous"
+        elif nonempty and all(try_datetime(v) is not None for v in nonempty):
+            out[c] = "datetime"
+        elif n > 0 and distinct == n:
+            out[c] = "identifier"
+        else:
+            out[c] = "categorical"
+    return out
+
+
+def recommend_charts(classified, purpose=None):
+    """Chart recommendations from data structure x analysis purpose, with reasons."""
+    cont = [c for c, t in classified.items() if t == "continuous"]
+    cats = [c for c, t in classified.items() if t in ("categorical", "categorical_numeric")]
+    dts = [c for c, t in classified.items() if t == "datetime"]
+    recs = []
+    if cats and cont:
+        recs.append({"purpose": "comparison", "figure": "bar (mean±SD) or box",
+                     "x": cats[0], "y": cont[0],
+                     "reason": f"compare numeric '{cont[0]}' across '{cats[0]}' categories",
+                     "avoid": "pie chart — angles mislead for unordered categories"})
+    if len(cont) >= 2:
+        recs.append({"purpose": "correlation", "figure": "scatter (+Pearson r)",
+                     "x": cont[0], "y": cont[1],
+                     "reason": "correlation between two continuous variables",
+                     "avoid": "line chart — implies an ordering that does not exist"})
+    if dts and cont:
+        recs.append({"purpose": "trend", "figure": "line with markers",
+                     "x": dts[0], "y": cont[0],
+                     "reason": f"trend of '{cont[0]}' over time '{dts[0]}'",
+                     "avoid": "parallel bars — breaks temporal continuity"})
+    if cont:
+        recs.append({"purpose": "distribution", "figure": "histogram",
+                     "x": cont[0],
+                     "reason": f"distribution shape of '{cont[0]}'",
+                     "avoid": "bar of raw values — loses the distribution shape"})
+    if len(cont) >= 3:
+        recs.append({"purpose": "multivariate structure", "figure": "correlation heatmap",
+                     "columns": cont[:8],
+                     "reason": "pairwise correlation structure across variables",
+                     "avoid": "cramming all pairs into one scatter"})
+    if purpose:
+        recs.sort(key=lambda r: 0 if purpose.lower() in r["purpose"] else 1)
+    return {"column_types": classified, "purpose_requested": purpose,
+            "recommendations": recs}
 
 
 def draw_sig(ax, cats, means, errs, pairs):
@@ -482,6 +647,10 @@ def main():
     ap.add_argument("--plan", required=True)
     ap.add_argument("--work-dir", default=".")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--recommend", action="store_true",
+                    help="only recommend chart types from data structure; no figures")
+    ap.add_argument("--purpose", default="",
+                    help="analysis purpose for --recommend (comparison|distribution|correlation|trend|composition)")
     args = ap.parse_args()
 
     plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
@@ -493,6 +662,17 @@ def main():
     data_cfg = plan.get("data") or {}
     cols, rows, table = load_data(data_cfg, work_dir)
     ca = col_arrays(cols, rows)
+    dq = data_quality(cols, rows)
+
+    if args.recommend:
+        rec = recommend_charts(classify_columns(cols, rows),
+                               args.purpose or plan.get("purpose"))
+        rec["case_id"] = plan.get("case_id", "")
+        rec["data_quality"] = dq
+        (out_dir / "recommendation.json").write_text(
+            json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps(rec, ensure_ascii=False, indent=2))
+        return
 
     export = plan.get("export") or {}
     dpi = int(export.get("dpi", 300))
@@ -500,21 +680,31 @@ def main():
     height_in = float(export.get("height_in", 2.6))
 
     figures = []
-    for spec in plan.get("figures", []):
+    figure_errors = []
+    specs = plan.get("figures", [])
+    for idx, spec in enumerate(specs):
         ftype = spec.get("type", "bar")
         builder = BUILDERS.get(ftype)
         fig, ax = plt.subplots(figsize=(width_in, height_in), dpi=100)
         if builder is None:
-            figures.append({"id": spec.get("id"), "error": f"unknown type {ftype}"})
+            err = f"unknown type {ftype}"
+            figures.append({"id": spec.get("id"), "error": err})
+            figure_errors.append({"figure": spec.get("id"), "error": err})
             plt.close(fig)
             continue
         try:
             info = builder(fig, ax, ca, spec)
         except Exception as e:  # noqa: BLE001
             figures.append({"id": spec.get("id"), "error": str(e)})
+            figure_errors.append({"figure": spec.get("id"), "error": str(e)})
             plt.close(fig)
             continue
-        info["id"] = spec.get("id", f"fig{len(figures)+1}")
+        info["id"] = spec.get("id", f"fig{idx+1}")
+        panel = spec.get("panel")
+        if panel:  # panel numbering: bold letter at the top-left corner
+            ax.text(-0.16, 1.04, panel, transform=ax.transAxes,
+                    fontsize=10, fontweight="bold", va="top", ha="left")
+            info["panel"] = panel
         info["caption"] = build_caption(spec, info)
         info["type"] = ftype
         ax.spines["top"].set_visible(False)
@@ -532,19 +722,29 @@ def main():
     prov = {"script_version": SCRIPT_VERSION, "plan": args.plan,
             "data": {"path": data_cfg.get("path"), "table": table,
                      "sha256": sha256_file(work_dir / data_cfg["path"]) if data_cfg.get("path") else None},
-            "export": {"dpi": dpi, "width_in": width_in, "height_in": height_in}}
+            "export": {"dpi": dpi, "width_in": width_in, "height_in": height_in,
+                       "font_embedding": "Type 42 (TrueType)"}}
 
-    result = {"case_id": plan.get("case_id", ""), "status": "success",
-              "figures": figures, "provenance": prov,
-              "uncertainty": [], "exceptions": []}
+    n_ok = sum(1 for f in figures if "error" not in f)
+    status = "success" if not figure_errors else ("partial" if n_ok else "failed")
+    result = {"case_id": plan.get("case_id", ""), "status": status,
+              "figures": figures, "data_quality": dq, "provenance": prov,
+              "uncertainty": [f["error"] for f in figure_errors],
+              "exceptions": figure_errors}
 
     (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     (out_dir / "provenance.json").write_text(json.dumps(prov, ensure_ascii=False, indent=2), encoding="utf-8")
 
     md = ["# Figure Report", "", f"- case_id: {result['case_id']}",
-          f"- rows: {len(rows)}", f"- export: {dpi} dpi, {width_in}x{height_in} in", ""]
-    for f in figures:
-        md += [f"## {f.get('id', '')} ({f.get('type','')})", "",
+          f"- rows: {len(rows)} (exact duplicates: {dq['n_exact_duplicates']})",
+          f"- export: {dpi} dpi, {width_in}x{height_in} in, Type-42 embedded fonts",
+          f"- status: {status}", ""]
+    for i, f in enumerate(figures):
+        letter = f.get("panel") or chr(ord("A") + i)
+        if "error" in f:
+            md += [f"## {letter}. {f.get('id', '')} — FAILED", f"error: {f['error']}", ""]
+            continue
+        md += [f"## {letter}. {f.get('id', '')} ({f.get('type','')})", "",
                f"caption: {f.get('caption','')}", "",
                f"files: {json.dumps(f.get('files', {}))}", ""]
     (out_dir / "report.md").write_text("\n".join(md), encoding="utf-8")

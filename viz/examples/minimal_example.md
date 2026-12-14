@@ -45,16 +45,24 @@ C,5
 }
 ```
 
-## 4. Run
+## 4. Recommend, render, verify
 
 ```bash
+# (optional) chart recommendation from the actual data structure
+python3 scripts/visualize.py --plan visualization_plan.json --work-dir /app/work \
+  --out /app/work --recommend --purpose comparison
+
 python3 scripts/visualize.py --plan visualization_plan.json --work-dir /app/work --out /app/output
+
+# consistency audit: figure metadata vs source data, export spec, honest status
+python3 scripts/verify_figures.py --plan visualization_plan.json --work-dir /app/work \
+  --out-dir /app/output -o /app/output/verify.json
 ```
 
 ## 5. Illustrative output (excerpt)
 
-- Figures under `/app/output/figures/`: `bar_group.pdf` (vector), `bar_group.png`
-  (300 dpi), `bar_group.svg`.
+- Figures under `/app/output/figures/`: `bar_group.pdf` (vector, Type-42 embedded
+  fonts), `bar_group.png` (300 dpi), `bar_group.svg`.
 - Bar chart: y-axis `Value (a.u.)`, baseline at 0, mean ± SD error bars with the
   definition in the caption, colorblind-safe palette, and significance brackets
   (`***` / `*`) from one-way ANOVA + Tukey HSD.
@@ -62,5 +70,9 @@ python3 scripts/visualize.py --plan visualization_plan.json --work-dir /app/work
   one-way ANOVA: p<0.0001. Significant pairs: A vs B (***), A vs C (*), B vs C
   (***). Source: synthetic groups."
 - `result.json` carries `case_id`, `figures` (type, n per group, means, error-bar
-  definition, overall test, significant pairs, caption, file paths), `provenance`
+  definition, overall test, significant pairs, grayscale check, caption, file
+  paths), `data_quality` (missing/duplicates/outliers + handling), `provenance`
   (input SHA-256, script version, export spec), `uncertainty`, `exceptions`.
+- `verify.json`: every check passes — files exist, n and means match the source
+  table, captions state error-bar definition and test, dpi ≥ 300, font embedding
+  declared, and no failed figure hides under `status: success`.
