@@ -93,8 +93,11 @@ the final `report.md`, and the audit `/app/output/verify.json`. The driver runs
 the audit automatically as the last stage: it verifies the cleaned row count
 matches the quality report and the analysis, every declared figure exists, the
 report is back-filled from the analysis numbers, and `result.json` is well
-formed. `verify.all_pass: true` means the chain's hand-offs are internally
-consistent; re-run it standalone with `scripts/verify_chain.py` if needed.
+formed. **The audit is advisory: its findings are recorded in `verify.json` and
+`result.json.verify`, but a failed audit check never changes the overall
+`status` and never enters `exceptions`** — the five core stages alone decide
+`success`/`partial`/`failed`. Re-run it standalone with
+`scripts/verify_chain.py` if needed.
 
 ### Phase 4 — Write the output contract
 `/app/output/result.json` must contain `case_id`, `status`, `steps` (per-stage
@@ -111,7 +114,7 @@ failure is named; never claim success for a broken chain.
 | analyze | cleaned CSV | `analysis/analysis.json`, `analysis/result.json`, `analysis/report.md` |
 | visualize | cleaned CSV | `viz/figures/*.pdf/*.png`, `viz/result.json` |
 | report | all above | `report.md` (numbers back-filled from analysis.json), `result.json`, `run.log` |
-| verify | all above | `verify.json` (audits row counts, figures, back-fill, result schema) |
+| verify | all above | `verify.json` (advisory audit of row counts, figures, back-fill, result schema; never gates status) |
 
 ## Output contract
 

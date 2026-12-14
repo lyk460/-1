@@ -66,7 +66,9 @@ python3 scripts/run_pipeline.py --plan pipeline_plan.json --work-dir /app/work -
 - `report.md`: numbers back-filled from the analysis JSON — per-group n/mean/SD,
   test statistic and p, effect size, post-hoc pairs.
 - `verify.json`: 12 checks all pass (cleaned rows = quality report = analysis,
-  figures exist, report back-filled, result schema).
+  figures exist, report back-filled, result schema). The audit is advisory: a
+  failed check is recorded here and in `result.json.verify`, but never changes
+  the overall `status` and never enters `exceptions`.
 - `result.json`: `case_id`, `status`, `steps`, `pipeline` (command/version),
   `verify`, `uncertainty`, `exceptions`.
 

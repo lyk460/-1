@@ -64,9 +64,12 @@ def verify(out_dir: Path):
     cleaned_rows = None
     cleaned_path = None
     tables = (q or {}).get("tables") or []
-    if tables:
-        cleaned_path = out_dir / "cleaned" / f"{tables[0]['table']}.csv"
-        cleaned_rows = csv_rows(cleaned_path)
+    try:
+        if tables and tables[0].get("table"):
+            cleaned_path = out_dir / "cleaned" / f"{tables[0]['table']}.csv"
+            cleaned_rows = csv_rows(cleaned_path)
+    except Exception:  # noqa: BLE001
+        cleaned_rows = None
     add("cleaned_table_exists", "present", "present" if cleaned_rows is not None else "missing",
         cleaned_rows is not None)
 
@@ -130,7 +133,13 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("-o", "--out", default="verify.json")
     args = ap.parse_args()
-    rep = verify(Path(args.out_dir))
+    try:
+        rep = verify(Path(args.out_dir))
+    except Exception as e:  # noqa: BLE001
+        rep = {"script_version": SCRIPT_VERSION, "out_dir": str(args.out_dir),
+               "checks": [{"name": "audit_crashed", "required": "no crash",
+                           "measured": str(e)[:300], "pass": False, "note": ""}],
+               "all_pass": False}
     Path(args.out).write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(rep, ensure_ascii=False, indent=2))
     sys.exit(0 if rep["all_pass"] else 1)

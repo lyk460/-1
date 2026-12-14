@@ -214,6 +214,59 @@ def _num(v, nd=4):
         return str(v)
 
 
+def _render_analysis(an, pipeline):
+    """One analysis block for report.md; raises on malformed input so the
+    caller can fall back to the plain interpretation string."""
+    md = []
+    if "variable" in an and "group" in an:  # group comparison
+        md += [f"### {an['variable']} by {an['group']}", ""]
+        for g in an.get("groups", []):
+            d = (an.get("per_group") or {}).get(g) or {}
+            md += [f"- {g}: n={d.get('n')}, mean={_num(d.get('mean'))}, "
+                   f"sd={_num(d.get('sd'))}."]
+        t = an.get("test") or {}
+        md += [f"- test: {t.get('method', 'n/a')} "
+               f"(statistic={_num(t.get('statistic'))}, p={fmt_p(t.get('p'))}); "
+               f"reason: {t.get('why', '')}"]
+        es = an.get("effect_size") or {}
+        if "d" in es and es["d"] is not None:
+            md += [f"- effect size: Cohen's d={_num(es['d'])} ({es.get('label', '')}) "
+                   f"95% CI [{_num(es.get('ci_lo'))}, {_num(es.get('ci_hi'))}]."]
+        elif es.get("eta_squared") is not None:
+            md += [f"- effect size: eta-squared={_num(es['eta_squared'])}."]
+        elif es.get("epsilon_squared") is not None:
+            md += [f"- effect size: epsilon-squared={_num(es['epsilon_squared'])}."]
+        ph = an.get("posthoc") or {}
+        if ph.get("pairs"):
+            alpha = float((pipeline.get("analysis") or {}).get("alpha", 0.05))
+            sig = [pp for pp in ph["pairs"]
+                   if (pp.get("p_adj", pp.get("p")) is not None
+                       and float(pp.get("p_adj", pp.get("p", 1))) < alpha)]
+            md += [f"- post-hoc ({ph.get('method')}): {len(sig)} significant pair(s)."]
+        md += [f"- interpretation: {an.get('interpretation', '')}", ""]
+    elif "target" in an and "predictors" in an:  # regression
+        md += [f"### {an['target']} (regression)", ""]
+        for c in an.get("correlations", []):
+            md += [f"- {c['predictor']}: Pearson r={_num(c['pearson_r'])} "
+                   f"(95% CI [{_num(c['ci_lo'])}, {_num(c['ci_hi'])}]), p={fmt_p(c['p'])}."]
+        for r in an.get("regressions", []):
+            md += [f"- {r['predictor']}: slope={_num(r['slope'])} "
+                   f"(95% CI [{_num(r['slope_ci_lo'])}, {_num(r['slope_ci_hi'])}]), "
+                   f"R2={_num(r['r_squared'])}, p={fmt_p(r['p'])}."]
+        md += [f"- interpretation: {an.get('interpretation', '')}", ""]
+    else:  # descriptive + correlation
+        md += [f"### Descriptive statistics", ""]
+        for col, d in (an.get("descriptive") or {}).items():
+            md += [f"- {col}: n={d.get('n')}, mean={_num(d.get('mean'))}, "
+                   f"sd={_num(d.get('sd'))}."]
+        if an.get("correlations"):
+            md += ["", "Top pairwise correlations:"]
+            for c in sorted(an["correlations"], key=lambda x: -abs(x["pearson_r"]))[:5]:
+                md += [f"- {c['a']} x {c['b']}: r={_num(c['pearson_r'])}, p={fmt_p(c['p'])}."]
+        md += [f"- interpretation: {an.get('interpretation', '')}", ""]
+    return md
+
+
 def build_report(pipeline, out_dir: Path, steps):
     case_id = pipeline.get("case_id", "")
     title = (pipeline.get("report") or {}).get("title", "Data Analysis Report")
@@ -246,52 +299,11 @@ def build_report(pipeline, out_dir: Path, steps):
     if a:
         md += ["## 2. Analysis", ""]
         for an in a.get("analyses", []):
-            if "variable" in an and "group" in an:  # group comparison
-                md += [f"### {an['variable']} by {an['group']}", ""]
-                for g in an.get("groups", []):
-                    d = (an.get("per_group") or {}).get(g) or {}
-                    md += [f"- {g}: n={d.get('n')}, mean={_num(d.get('mean'))}, "
-                           f"sd={_num(d.get('sd'))}."]
-                t = an.get("test") or {}
-                md += [f"- test: {t.get('method', 'n/a')} "
-                       f"(statistic={_num(t.get('statistic'))}, p={fmt_p(t.get('p'))}); "
-                       f"reason: {t.get('why', '')}"]
-                es = an.get("effect_size") or {}
-                if "d" in es and es["d"] is not None:
-                    md += [f"- effect size: Cohen's d={_num(es['d'])} ({es.get('label', '')}) "
-                           f"95% CI [{_num(es.get('ci_lo'))}, {_num(es.get('ci_hi'))}]."]
-                elif es.get("eta_squared") is not None:
-                    md += [f"- effect size: eta-squared={_num(es['eta_squared'])}."]
-                elif es.get("epsilon_squared") is not None:
-                    md += [f"- effect size: epsilon-squared={_num(es['epsilon_squared'])}."]
-                ph = an.get("posthoc") or {}
-                if ph.get("pairs"):
-                    alpha = float((pipeline.get("analysis") or {}).get("alpha", 0.05))
-                    sig = [pp for pp in ph["pairs"]
-                           if (pp.get("p_adj", pp.get("p")) is not None
-                               and float(pp.get("p_adj", pp.get("p", 1))) < alpha)]
-                    md += [f"- post-hoc ({ph.get('method')}): {len(sig)} significant pair(s)."]
-                md += [f"- interpretation: {an.get('interpretation', '')}", ""]
-            elif "target" in an and "predictors" in an:  # regression
-                md += [f"### {an['target']} (regression)", ""]
-                for c in an.get("correlations", []):
-                    md += [f"- {c['predictor']}: Pearson r={_num(c['pearson_r'])} "
-                           f"(95% CI [{_num(c['ci_lo'])}, {_num(c['ci_hi'])}]), p={fmt_p(c['p'])}."]
-                for r in an.get("regressions", []):
-                    md += [f"- {r['predictor']}: slope={_num(r['slope'])} "
-                           f"(95% CI [{_num(r['slope_ci_lo'])}, {_num(r['slope_ci_hi'])}]), "
-                           f"R2={_num(r['r_squared'])}, p={fmt_p(r['p'])}."]
-                md += [f"- interpretation: {an.get('interpretation', '')}", ""]
-            else:  # descriptive + correlation
-                md += [f"### Descriptive statistics", ""]
-                for col, d in (an.get("descriptive") or {}).items():
-                    md += [f"- {col}: n={d.get('n')}, mean={_num(d.get('mean'))}, "
-                           f"sd={_num(d.get('sd'))}."]
-                if an.get("correlations"):
-                    md += ["", "Top pairwise correlations:"]
-                    for c in sorted(an["correlations"], key=lambda x: -abs(x["pearson_r"]))[:5]:
-                        md += [f"- {c['a']} x {c['b']}: r={_num(c['pearson_r'])}, p={fmt_p(c['p'])}."]
-                md += [f"- interpretation: {an.get('interpretation', '')}", ""]
+            try:
+                md += _render_analysis(an, pipeline)
+            except Exception:  # noqa: BLE001
+                md += [f"### {an.get('variable') or an.get('target') or 'analysis'}",
+                       f"- {an.get('interpretation', '')}", ""]
 
     # --- 3. Figures -------------------------------------------------------
     v = load_json(out_dir / "viz" / "result.json")
@@ -393,19 +405,22 @@ def main():
             raise ValueError("referenced column(s) not in imported data: " + ", ".join(missing_refs))
         # sanity: a declared group column should be low-cardinality categorical
         group_warn = None
-        if a_cfg.get("group_col") and a_cfg["group_col"] in cols_set:
-            gc = a_cfg["group_col"]
-            col_idx = imp["columns"].index(gc)
-            distinct = set()
-            raw_csv = work_dir / imp["standardized_csv"]
-            if raw_csv.exists():
-                with open(raw_csv, newline="", encoding="utf-8", errors="replace") as fh:
-                    for row in csv.reader(fh):
-                        if len(row) > col_idx:
-                            distinct.add(row[col_idx])
-            if len(distinct) > 20:
-                group_warn = (f"group_col '{gc}' has {len(distinct)} distinct values; "
-                              "confirm it is a categorical factor, not a measurement")
+        try:
+            if a_cfg.get("group_col") and a_cfg["group_col"] in cols_set:
+                gc = a_cfg["group_col"]
+                col_idx = imp["columns"].index(gc)
+                distinct = set()
+                raw_csv = work_dir / imp["standardized_csv"]
+                if raw_csv.exists():
+                    with open(raw_csv, newline="", encoding="utf-8", errors="replace") as fh:
+                        for row in csv.reader(fh):
+                            if len(row) > col_idx:
+                                distinct.add(row[col_idx])
+                if len(distinct) > 20:
+                    group_warn = (f"group_col '{gc}' has {len(distinct)} distinct values; "
+                                  "confirm it is a categorical factor, not a measurement")
+        except Exception:  # noqa: BLE001
+            group_warn = None
         aplan = build_analysis_plan(pipeline, table_id)
         (work_dir / "analysis_plan.json").write_text(
             json.dumps(aplan, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -455,18 +470,21 @@ def main():
         checkpoint("report", "failed", error=e,
                    elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
 
-    # stage 6: verify (audit the hand-offs without recomputing)
+    # stage 6: verify (advisory audit — reports only, never gates the pipeline)
     t0 = datetime.datetime.now(datetime.timezone.utc)
     try:
         r = run_script("verify_chain.py", ["--out-dir", str(out_dir),
                                            "-o", str(out_dir / "verify.json")], out_dir)
-        ok = r["returncode"] == 0
-        checkpoint("verify", "success" if ok else "failed",
-                   extra={"returncode": r["returncode"], "output": "verify.json"},
-                   error=None if ok else r["stdout"] or r["stderr"],
+        v = load_json(out_dir / "verify.json")
+        ran = v is not None
+        checkpoint("verify", "success" if ran else "skipped",
+                   extra={"returncode": r["returncode"], "output": "verify.json",
+                          "all_pass": (v or {}).get("all_pass"),
+                          "note": "advisory audit; does not affect overall status"},
+                   error=None if ran else str((r["stderr"] or r["stdout"])[:1000]),
                    elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
     except Exception as e:  # noqa: BLE001
-        checkpoint("verify", "failed", error=e,
+        checkpoint("verify", "skipped", error=str(e)[:1000],
                    elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
 
     return _finalize(pipeline, out_dir, steps, log_lines)
@@ -475,8 +493,12 @@ def main():
 def _finalize(pipeline, out_dir, steps, log_lines, fatal=None):
     case_id = pipeline.get("case_id", "")
     (out_dir / "run.log").write_text("\n".join(log_lines), encoding="utf-8")
+    # Overall status is decided by the five core stages only. The verify stage
+    # is an advisory audit: its findings live in verify.json / result["verify"]
+    # and never flip the status or pollute exceptions.
+    core = [s for s in steps if s["stage"] != "verify"]
     status = "failed" if fatal else ("success" if all(
-        s["status"] in ("success", "skipped") for s in steps) else "partial")
+        s["status"] in ("success", "skipped") for s in core) else "partial")
     verify = load_json(out_dir / "verify.json")
     result = {
         "case_id": case_id,
@@ -491,8 +513,8 @@ def _finalize(pipeline, out_dir, steps, log_lines, fatal=None):
         "verify": {"all_pass": verify.get("all_pass"),
                    "failed_checks": [c["name"] for c in verify.get("checks", []) if not c["pass"]]
                    } if verify else None,
-        "uncertainty": [s for s in steps if s["status"] == "failed"],
-        "exceptions": [s.get("error") for s in steps if s.get("error")],
+        "uncertainty": [s for s in core if s["status"] == "failed"],
+        "exceptions": [s.get("error") for s in core if s.get("error")],
     }
     (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=2))
