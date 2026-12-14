@@ -4,26 +4,28 @@
 
 科研人员在「学术 PPT 模板与格式适配」里要稳定完成模板套用、版式约束、字体颜色、图表适配和批量一致性。现有工具常见失败是：论文原文整段粘进默认模板，母版与版式并没有真正继承；文本框溢出就靠把字号压到不可读硬塞；图表图片被拉伸变形、图号与正文引用错位；只修好封面和前三页，其余页面仍是旧模板；导出 PDF 后字体被替换、图片丢失。结果"像一份 PPT"，却进不了真实科研流程。
 
-本 Skill 面向「模板套用与格式适配」：探查模板的母版/版式/占位符、把内容写入正确版式、按字号与间距阶梯约束版心、统一字体颜色、图表等比适配、整册批量一致性校验，并把导出渲染作为横切关注点。
+本 Skill 面向「模板套用与格式适配」：探查模板的母版/版式/占位符、把内容（含图表图片）写入正确版式、按字号与间距阶梯约束版心、字体对照主题、图表等比适配、整册批量一致性校验，并把导出渲染一致性作为可机器核对的横切检查。
 
 ## 好作品
 
-交付一个可复用的 Skill（`SKILL.md` + `scripts/inspect_template.py` + `scripts/build_deck.py` + `scripts/check_deck.py`（python-pptx）+ 模板 + 示例）：
+交付可复用 Skill（`SKILL.md` + `scripts/inspect_template.py` + `scripts/build_deck.py` + `scripts/check_deck.py` + `scripts/check_export.py`（python-pptx + 标准库）+ 模板 + 示例）：
 
-1. **模板套用**：`inspect_template.py` 报告幻灯片尺寸、母版/版式/占位符（idx/type/name/位置/尺寸）与主题 major/minor 字体——母版/版式/占位符继承关系可查。
-2. **版式约束**：`build_deck.py` 按每页 `layout` 指定版式，填充标题/正文占位符，`min_font_pt` 设字号下限（不靠压字号硬塞），层级字号阶梯。
-3. **字体颜色**：不覆盖主题字体/主题色（deck 继承模板字体），字体使用集合被记录并对比主题字体；缺失字体如实报告。
-4. **图表适配**：图按 `mode: redraw|cite` 区分重绘与引用，保留论文原始编号/图注/单位，不拉伸变形。
-5. **批量一致性**：`check_deck.py` 校验页数、版式使用、每版式标题几何一致、字体集合、图号、文本溢出估计，输出 `all_pass` 与逐项明细。
+1. **模板套用**：`inspect_template.py` 报告幻灯片尺寸、母版/版式/占位符（idx/type/name/位置/尺寸）与主题 major/minor 字体。
+2. **继承关系可查**：`build_deck.py` 按每页 `layout` 指定版式填充占位符，选择真正的正文版式（OBJECT/BODY 占位符，不会把内容塞进副标题），并输出 `deck.layout_map.json`——逐页记录用了哪个母版/版式、填充了哪些占位符、插入了几张图，证明母版与版式继承真实发生。
+3. **图表适配**：outline 图项带 `image` 路径时按容器**等比缩放**插入（标准库读取 PNG/JPEG/GIF/BMP 尺寸，不拉伸不变形），`mode: redraw|cite` 记录在案；图源缺失时插入带标注的占位文本并记 exception，不留空洞也不伪造。
+4. **版式与字体**：`min_font_pt` 字号下限（不靠压字号硬塞），层级字号阶梯；`check_deck.py` 把 deck 实际字体与主题字体对照（偏离主题字体=替换风险），并校验版式确实来自模板。
+5. **批量一致性**：`check_deck.py` 校验页数、版式使用、每版式标题几何一致、字体集合、图号、溢出估计。
+6. **导出一致性**：`check_export.py` 对照 pptx 与导出 PDF——页数相等、MediaBox 纵横比与版面一致、字体已嵌入（FontFile2/3）、图片 XObject 不少于 deck 内图片数、含文字的页不渲成空白；失败项逐一点名（字体替换/图片丢失/页数不符）。
 
-**调用**：`inspect_template.py` 探查 → `build_deck.py --outline <json> --template <pptx>` 成稿 → `check_deck.py` 校验 → office renderer 导出 PDF 比对。**输入**：论文/材料 + 目标模板 + 版式/字体/颜色约束。**输出**：`deck.pptx`/`deck.pdf`、`template_report.json`、`deck_check.json`、`evidence_map.json`、`summary.json`、`result.json`（含 `case_id` 与题面 `output_contract` 字段）。**不处理**：论文精读综述、绘图算法、写作润色、PPT 软件开发。**硬约束**：真实继承母版/版式、不压字号硬塞、图等比、整册一致、导出与 pptx 一致、可复跑。
+**输入**：论文/材料 + 目标模板 + 版式/字体/颜色约束。**输出**：`deck.pptx`/`deck.pdf`、`template_report.json`、`deck.layout_map.json`、`deck_check.json`、`export_check.json`、`evidence_map.json`、`summary.json`、`result.json`（含 `case_id` 与题面 `output_contract` 字段）。**不处理**：论文精读综述、绘图算法、写作润色、PPT 软件开发。**硬约束**：真实继承母版/版式、不压字号硬塞、图等比、整册一致、导出与 pptx 一致可机器核对、可复跑。
 
 ## 好效果
 
 用自备合成样例实际验证过（非平台正式案例，未编造基准分数）：
 
-- `inspect_template.py` 正确读出默认模板 10×7.5 in、1 母版 11 版式、主题字体 Calibri、标题/正文/日期/页脚/页码占位符的 idx/type/位置/尺寸。
-- `build_deck.py` 生成 5 页可编辑 deck；`check_deck.py` 校验：页数>0、版式使用、每版式标题几何一致、字体集合、图号、溢出估计均 `pass`，`all_pass: true`。
-- 修复了图号检查对"只引用 Fig. 3"的误判，改为"编号为正整数 + 信息性报告"，避免把合法引用判失败。
+- **模板探查与继承记录**：探查默认模板（10×7.5in、1 母版 11 版式、Calibri 主题字体）；构建 5 页 deck 后 `layout_map.json` 显示封面用 Title Slide、内容页用 Title and Content，逐页记录占位符填充与插图数——修复了此前内容页误选 Title Slide 版式的问题。
+- **图表等比插入**：4×2 英寸测试图插入 4.4×4.65 英寸容器后实测 4.4×2.2 英寸（比例不变）；缺失图源页生成占位文本并记 1 条 exception。
+- **批量一致性**：`check_deck.py` 含主题字体对照与字号下限共 8 项检查全部通过。
+- **导出一致性**：对 5 页 Type-42 字体、含 1 图的 PDF，`check_export.py` 5 项全过；对 4 页 Type-3、无图的 PDF，正确判出页数不符、字体未嵌入、图片丢失，退出码 1。
 
-已知限制：文本溢出检查是基于字符数/字号/形状面积的启发式估计（明确标注为 estimate），精确溢出需渲染后目测；PDF 导出比对依赖运行环境 office renderer，脚本本身不产 PDF。这些在 `SKILL.md` 与脚本注释中均已写明。
+已知限制：文本溢出检查为字符数启发式（明确标注）；`check_export.py` 的逐页文本核对依次尝试 pypdf/pdftotext/原始流解压三种提取方式，均标注为启发式；PDF 渲染本身依赖运行环境 office renderer。这些在 `SKILL.md` 与脚本注释中均已写明。

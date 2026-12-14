@@ -24,7 +24,7 @@ from pathlib import Path
 from pptx import Presentation
 from pptx.util import Emu
 
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "2.0.0"
 
 FIG_RE = re.compile(r"Fig\.?\s*(\d+)", re.IGNORECASE)
 
@@ -77,7 +77,7 @@ def est_overflow(shape, min_font_pt=14):
             "font_size_pt": font_size}
 
 
-def check(path):
+def check(path, template_report=None, min_font_pt=0):
     prs = Presentation(str(path))
     slides = list(prs.slides)
     checks = []
@@ -92,6 +92,7 @@ def check(path):
     title_positions = {}
     layout_usage = {}
     fonts = set()
+    font_sizes = []
     figure_refs = []
     overflows = []
     for i, s in enumerate(slides):
@@ -104,8 +105,8 @@ def check(path):
                     for r in p.runs:
                         if r.font and r.font.name:
                             fonts.add(r.font.name)
-            if sh == s.shapes.title if hasattr(s, "shapes") else False:
-                pass
+                        if r.font and r.font.size:
+                            font_sizes.append(round(r.font.size.pt, 1))
         # title shape
         try:
             t = s.shapes.title
@@ -136,6 +137,26 @@ def check(path):
     add("font_families", "small expected set", sorted(fonts), len(fonts) <= 4,
         "set is informational; compare with theme fonts")
 
+    # theme-font comparison (only when a template report is provided)
+    if template_report:
+        tf = (template_report.get("theme_fonts") or {})
+        theme = {v for v in (tf.get("major"), tf.get("minor")) if v}
+        layout_names_template = {ly["name"] for m in template_report.get("slide_masters", [])
+                                 for ly in m.get("layouts", [])}
+        if theme and fonts:
+            off_theme = sorted(f for f in fonts if f not in theme)
+            add("fonts_on_theme", f"subset of {sorted(theme)}", off_theme,
+                not off_theme, "off-theme fonts suggest substitution or manual override")
+        if layout_names_template:
+            unknown = sorted(l for l in layout_usage if l not in layout_names_template)
+            add("layouts_from_template", "all deck layouts exist in template",
+                unknown, not unknown)
+
+    # font-size ladder: nothing below the declared minimum
+    if min_font_pt and font_sizes:
+        too_small = sorted(s for s in set(font_sizes) if s < min_font_pt)
+        add("font_size_floor", f">= {min_font_pt} pt", too_small, not too_small)
+
     # figure numbering: refs must be positive integers; the actual set is reported
     if figure_refs:
         num_ok = all(n >= 1 for n in figure_refs)
@@ -150,15 +171,23 @@ def check(path):
     all_pass = all(c["pass"] for c in checks)
     return {"file": str(path), "script_version": SCRIPT_VERSION, "checks": checks,
             "overflows": overflows, "fonts": sorted(fonts),
+            "font_sizes_used": sorted(set(font_sizes)),
             "figure_refs": sorted(figure_refs), "all_pass": all_pass}
 
 
 def main():
     ap = argparse.ArgumentParser(description="Deck batch-consistency checker")
     ap.add_argument("deck")
+    ap.add_argument("--template-report", default="",
+                    help="template_report.json from inspect_template.py for theme checks")
+    ap.add_argument("--min-font-pt", type=float, default=0,
+                    help="minimum allowed font size in pt (0 = skip)")
     ap.add_argument("-o", "--out", default="deck_check.json")
     args = ap.parse_args()
-    rep = check(args.deck)
+    trep = None
+    if args.template_report and Path(args.template_report).exists():
+        trep = json.loads(Path(args.template_report).read_text(encoding="utf-8"))
+    rep = check(args.deck, trep, args.min_font_pt)
     Path(args.out).write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(rep, ensure_ascii=False, indent=2))
 

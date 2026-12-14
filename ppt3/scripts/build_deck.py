@@ -1,29 +1,30 @@
 #!/usr/bin/env python3
-"""Editable academic-deck builder.
+"""Editable academic-deck builder with template-inheritance evidence.
 
 Fills a PowerPoint template from a structured deck outline (JSON) and emits:
 
-  <output>.pptx            the editable deck (title + bullets + speaker notes)
+  <output>.pptx            the editable deck (title + bullets + figures + notes)
   evidence_map.json        per-slide evidence -> paper figure/table/section/page
-  summary.json             slide count, notes/evidence coverage, checks
+  summary.json             slide count, notes/evidence coverage, checks, exceptions
+  layout_map.json          per-slide master/layout/placeholder inheritance record
 
-The outline is the single source of truth: each slide has a title, a one-line
-claim, bullets (with levels), figure references, speaker notes, and evidence
-(paper source location). The builder does not invent content; it only renders
-what the outline declares, then re-opens the file to verify it is valid and the
-declared slides/notes are present.
+Figures declared in the outline can carry an "image" path: the picture is then
+inserted and scaled proportionally to fit the content area (never stretched).
+A missing image becomes a labelled text placeholder and a recorded exception —
+never a silent gap.
 
-Dependencies: python-pptx. Deterministic.
+Dependencies: python-pptx. Deterministic. Stdlib-only image sizing (PNG/JPEG).
 """
 import argparse
 import json
+import struct
 import sys
 from pathlib import Path
 
 from pptx import Presentation
-from pptx.util import Pt
+from pptx.util import Pt, Emu
 
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "2.0.0"
 
 
 def _first_placeholder(slide, idx):
@@ -31,6 +32,37 @@ def _first_placeholder(slide, idx):
         if ph.placeholder_format.idx == idx:
             return ph
     return None
+
+
+def image_size(path):
+    """(width_px, height_px) for PNG/JPEG/GIF/BMP without external deps."""
+    data = Path(path).read_bytes()[:65536]
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        w, h = struct.unpack(">II", data[16:24])
+        return int(w), int(h)
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        w, h = struct.unpack("<HH", data[6:10])
+        return int(w), int(h)
+    if data[:2] == b"BM":
+        w, h = struct.unpack("<ii", data[18:26])
+        return abs(int(w)), abs(int(h))
+    if data[:2] == b"\xff\xd8":  # JPEG: scan for SOF0/1/2
+        i = 2
+        full = Path(path).read_bytes()
+        while i < len(full) - 9:
+            if full[i] != 0xFF:
+                i += 1
+                continue
+            marker = full[i + 1]
+            if marker in (0xC0, 0xC1, 0xC2):
+                h, w = struct.unpack(">HH", full[i + 5:i + 9])
+                return int(w), int(h)
+            if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+                i += 2
+                continue
+            seg_len = struct.unpack(">H", full[i + 2:i + 4])[0]
+            i += 2 + seg_len
+    return None, None
 
 
 def set_bullets(shape, bullets, min_font_pt):
@@ -50,7 +82,35 @@ def set_bullets(shape, bullets, min_font_pt):
     return tf
 
 
-def build(outline, template_path, output_path):
+def fit_box(img_w, img_h, box_w_emu, box_h_emu):
+    """Proportional fit of an image into a box; returns (w, h) in EMU."""
+    if not img_w or not img_h:
+        return box_w_emu, box_h_emu
+    scale = min(box_w_emu / img_w, box_h_emu / img_h)
+    return int(img_w * scale), int(img_h * scale)
+
+
+def insert_figure(slide, prs, image_path, exceptions, label):
+    """Insert a picture proportionally into the right half of the slide."""
+    sw, sh = prs.slide_width, prs.slide_height
+    box_w = int(sw * 0.44)
+    box_h = int(sh * 0.62)
+    left = int(sw * 0.52)
+    top = int(sh * 0.22)
+    if not Path(image_path).exists():
+        tb = slide.shapes.add_textbox(left, top, box_w, box_h)
+        tb.text_frame.text = f"{label} — source image unavailable"
+        exceptions.append({"slide_element": label,
+                           "error": f"image file missing: {image_path}"})
+        return False
+    img_w, img_h = image_size(image_path)
+    w, h = fit_box(img_w, img_h, box_w, box_h)
+    slide.shapes.add_picture(str(image_path),
+                             left + (box_w - w) // 2, top + (box_h - h) // 2, w, h)
+    return True
+
+
+def build(outline, template_path, output_path, work_dir="."):
     if template_path and Path(template_path).exists() and template_path.lower() != "blank":
         prs = Presentation(template_path)
     else:
@@ -59,22 +119,40 @@ def build(outline, template_path, output_path):
     constraints = outline.get("constraints") or {}
     min_font = constraints.get("min_font_pt")
     title_layout = prs.slide_layouts[0]
+    # content layout: title (idx 0) + a real body placeholder (idx 1, OBJECT/BODY
+    # type — not a SUBTITLE). Prefer layouts whose name mentions content/object.
     content_layout = None
+    best_score = -99
     for ly in prs.slide_layouts:
         try:
             has_title = any(ph.placeholder_format.idx == 0 for ph in ly.placeholders)
-            has_body = any(ph.placeholder_format.idx == 1 for ph in ly.placeholders)
-            if has_title and has_body:
+            body = next((ph for ph in ly.placeholders if ph.placeholder_format.idx == 1), None)
+            if not (has_title and body is not None):
+                continue
+            tstr = str(body.placeholder_format.type).upper()
+            score = 0
+            if "OBJECT" in tstr or "BODY" in tstr:
+                score += 2
+            elif "SUBTITLE" in tstr:
+                score -= 2
+            lname = ly.name.lower()
+            if "content" in lname or "object" in lname:
+                score += 1
+            if "title" in lname and "content" not in lname:
+                score -= 1
+            if score > best_score:
+                best_score = score
                 content_layout = ly
-                break
         except Exception:  # noqa: BLE001
             continue
     if content_layout is None:
         content_layout = prs.slide_layouts[1] if len(prs.slide_layouts) > 1 else title_layout
 
+    layout_index = {id(ly): i for i, ly in enumerate(prs.slide_layouts)}
+    exceptions = []
+    layout_map = []
     slides = outline.get("slides", [])
     for i, s in enumerate(slides):
-        # per-slide layout override (index or name), else role-based default
         layout = None
         if s.get("layout") is not None:
             lv = s["layout"]
@@ -88,32 +166,50 @@ def build(outline, template_path, output_path):
         if layout is None:
             layout = title_layout if i == 0 and s.get("title_slide") else content_layout
         slide = prs.slides.add_slide(layout)
+
+        filled = []
         title = str(s.get("title", s.get("claim", ""))).strip()
         if title:
             tshape = _first_placeholder(slide, 0)
             if tshape is not None:
                 tshape.text = title
-        bullets = s.get("bullets") or []
+                filled.append({"idx": 0, "name": tshape.name, "content": "title"})
+        bullets = list(s.get("bullets") or [])
         figs = s.get("figures") or []
-        if figs:
-            bullets = bullets + [{"level": 1, "text": f"{f.get('ref', '')} — {f.get('caption', '')} "
-                                     f"({f.get('source_page', '')})".strip(" —()")}
-                                 for f in figs]
+        n_pictures = 0
+        for f in figs:
+            label = f"{f.get('ref', '')} — {f.get('caption', '')} ({f.get('source_page', '')})".strip(" —()")
+            img = f.get("image")
+            if img:
+                img_path = str(Path(work_dir) / img)
+                if insert_figure(slide, prs, img_path, exceptions, label):
+                    n_pictures += 1
+                bullets.append({"level": 1, "text": f"{label} [{f.get('mode', 'cite')}]"})
+            else:
+                bullets.append({"level": 1, "text": label})
         if bullets:
             body = _first_placeholder(slide, 1)
             if body is not None:
                 set_bullets(body, bullets, min_font)
+                filled.append({"idx": 1, "name": body.name, "content": "bullets"})
         notes = s.get("notes") or ""
         if notes:
             try:
                 slide.notes_slide.notes_text_frame.text = notes
             except Exception:  # noqa: BLE001
-                pass
+                exceptions.append({"slide": s.get("id", ""), "error": "notes could not be written"})
+
+        layout_map.append({
+            "slide": i + 1, "id": s.get("id", ""), "title": title,
+            "layout_index": layout_index.get(id(layout)),
+            "layout_name": layout.name,
+            "master_name": layout.slide_master.name if hasattr(layout.slide_master, "name") else None,
+            "placeholders_filled": filled, "pictures": n_pictures,
+        })
 
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     prs.save(output_path)
 
-    # write evidence map
     evidence = []
     for s in slides:
         evidence.append({"id": s.get("id", ""), "title": s.get("title", s.get("claim", "")),
@@ -123,7 +219,6 @@ def build(outline, template_path, output_path):
     emap = {"case_id": outline.get("case_id", ""), "title": outline.get("title", ""),
             "slides": evidence}
 
-    # re-open and verify
     chk = Presentation(output_path)
     n_slides = len(chk.slides._sldIdLst)
     notes_count = 0
@@ -134,12 +229,16 @@ def build(outline, template_path, output_path):
                "slide_count_declared": len(slides), "slide_count_actual": n_slides,
                "slides_with_notes": notes_count,
                "slides_with_evidence": sum(1 for s in slides if s.get("evidence")),
+               "pictures_inserted": sum(m["pictures"] for m in layout_map),
                "checks": {
                    "slide_count_matches": n_slides == len(slides),
                    "notes_present": notes_count == len([s for s in slides if s.get("notes")]),
                    "editable": True,
-               }}
-    return emap, summary
+               },
+               "exceptions": exceptions}
+    lmap = {"case_id": outline.get("case_id", ""), "template": str(template_path),
+            "slides": layout_map}
+    return emap, summary, lmap
 
 
 def main():
@@ -147,22 +246,26 @@ def main():
     ap.add_argument("--outline", required=True)
     ap.add_argument("--template", default="", help="template .pptx (empty for blank)")
     ap.add_argument("--output", required=True)
+    ap.add_argument("--work-dir", default=".", help="base dir for figure image paths")
     ap.add_argument("--evidence-map", default="")
     ap.add_argument("--summary", default="")
+    ap.add_argument("--layout-map", default="")
     args = ap.parse_args()
 
     outline = json.loads(Path(args.outline).read_text(encoding="utf-8"))
-    emap, summary = build(outline, args.template, args.output)
+    emap, summary, lmap = build(outline, args.template, args.output, args.work_dir)
 
     emap_path = Path(args.evidence_map) if args.evidence_map else Path(args.output).with_suffix(".evidence_map.json")
     sum_path = Path(args.summary) if args.summary else Path(args.output).with_suffix(".summary.json")
+    lmap_path = Path(args.layout_map) if args.layout_map else Path(args.output).with_suffix(".layout_map.json")
     emap_path.write_text(json.dumps(emap, ensure_ascii=False, indent=2), encoding="utf-8")
     sum_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    lmap_path.write_text(json.dumps(lmap, ensure_ascii=False, indent=2), encoding="utf-8")
 
     result = {"case_id": outline.get("case_id", ""), "status": "success",
               "output": args.output, "evidence_map": str(emap_path),
-              "summary": summary,
-              "uncertainty": [], "exceptions": []}
+              "layout_map": str(lmap_path), "summary": summary,
+              "uncertainty": [], "exceptions": summary["exceptions"]}
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

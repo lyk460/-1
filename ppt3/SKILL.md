@@ -76,33 +76,57 @@ figure `mode: redraw|cite` and keep the paper's own figure number and caption.
 
 ```bash
 python3 scripts/build_deck.py --outline deck_outline.json \
-  --template /app/work/template.pptx --output /app/output/deck.pptx
+  --template /app/work/template.pptx --output /app/output/deck.pptx \
+  --work-dir /app/work
 ```
 
-`build_deck.py` fills the title/body placeholders, leveled bullets, figure
-references, and speaker notes; it respects a per-slide `layout` override and a
-`min_font_pt` lower bound. It then re-opens the file to verify slides and notes.
+`build_deck.py` fills the title/body placeholders, leveled bullets, speaker
+notes — and **places figure images**: an outline figure with an `image` path is
+inserted proportionally into the slide's content area (never stretched or
+squashed; `mode: redraw|cite` is kept in the record). A missing image file
+becomes a labelled text placeholder plus a recorded exception, never a silent
+gap. It respects per-slide `layout` overrides and a `min_font_pt` floor, picks
+a real body layout (OBJECT/BODY placeholder, not a subtitle), then re-opens the
+file to verify slides and notes. It writes `deck.evidence_map.json`,
+`deck.summary.json` (with exceptions), and **`deck.layout_map.json`** — the
+per-slide master/layout/placeholder inheritance record that proves the
+template was actually applied.
 
 ### Phase 4 — Check batch consistency
 
 ```bash
-python3 scripts/check_deck.py /app/output/deck.pptx -o /app/output/deck_check.json
+python3 scripts/check_deck.py /app/output/deck.pptx \
+  --template-report template_report.json --min-font-pt 14 \
+  -o /app/output/deck_check.json
 ```
 
 It checks slide count, layout usage, title-geometry consistency per layout, the
-font set, figure-number validity, and a text-overflow estimate. Fix any failing
-check (re-layout, shorten, or scale figures) and rebuild.
+font set **against the template's theme fonts** (off-theme fonts = substitution
+risk), layouts actually coming from the template, the font-size floor, figure
+references, and a text-overflow estimate. Fix any failing check (re-layout,
+shorten, or rescale figures) and rebuild.
 
 ### Phase 5 — Export and compare
-Render `deck.pdf` (and PNG previews where required) with the office renderer.
-Compare against the pptx: no font substitution, no lost images, no misplaced
-notes. Record any deviation.
+Render `deck.pdf` (and PNG previews where required) with the office renderer,
+then verify the export matches the deck:
+
+```bash
+python3 scripts/check_export.py --deck /app/output/deck.pptx \
+  --pdf /app/output/deck.pdf -o /app/output/export_check.json
+```
+
+It verifies page count = slide count, MediaBox aspect = slide aspect, fonts are
+embedded, no pictures were lost, and no text page rendered blank. A failed
+check means the export dropped something — record it and, when the fix is cheap
+(font embedding, image re-export), redo the export.
 
 ### Phase 6 — Deliver under `/app/output`
-- `deck.pptx`, `deck.pdf`, `template_report.json`, `deck_check.json`.
-- `deck.evidence_map.json`, `deck.summary.json` (from build_deck.py).
+- `deck.pptx`, `deck.pdf`, `template_report.json`, `deck_check.json`,
+  `export_check.json`.
+- `deck.evidence_map.json`, `deck.layout_map.json`, `deck.summary.json`.
 - `result.json` — `case_id` + `output_contract` fields + `status`, `deck`,
-  `template_report`, `deck_check`, `render`, `uncertainty`, `exceptions`.
+  `template_report`, `deck_check`, `export_check`, `render`, `uncertainty`,
+  `exceptions`.
 
 ## Output contract
 
@@ -116,6 +140,7 @@ declares. When no contract is declared, use:
   "deck": "…",
   "template_report": "…",
   "deck_check": "…",
+  "export_check": "…",
   "render": "…",
   "uncertainty": [],
   "exceptions": []
@@ -129,15 +154,19 @@ declares. When no contract is declared, use:
 - **Font missing** → keep the theme font and record the substitution; do not
   silently fall back.
 - **Text overflow** → shorten/re-layout, never shrink below the minimum size.
-- **Figure source missing / bitmap only** → set `mode: cite` and use the original
-  image; never fake the data.
-- **Export font/image loss** → record it and state that the pptx is authoritative.
+- **Figure source missing / bitmap only** → set `mode: cite`; if the image file
+  itself is missing, insert a labelled placeholder and record the exception —
+  never fake the data and never leave a silent hole.
+- **Export drops fonts/images/pages** → `check_export.py` names which; redo the
+  export when cheap, otherwise record and deliver with `status: partial`.
 
 ## Using the bundled tools
 
 - `scripts/inspect_template.py <template.pptx> -o template_report.json`
-- `scripts/build_deck.py --outline <json> --template <template.pptx|blank> --output <deck.pptx>`
-- `scripts/check_deck.py <deck.pptx> -o deck_check.json`
+- `scripts/build_deck.py --outline <json> --template <template.pptx|blank> --output <deck.pptx> --work-dir <dir>`
+  (also writes `deck.layout_map.json` — the per-slide inheritance record)
+- `scripts/check_deck.py <deck.pptx> --template-report template_report.json --min-font-pt 14 -o deck_check.json`
+- `scripts/check_export.py --deck <deck.pptx> --pdf <deck.pdf> -o export_check.json`
 - Dependency: `python-pptx` (`pip install python-pptx` if missing).
 
 See `examples/minimal_example.md` for a complete call and illustrative output.
