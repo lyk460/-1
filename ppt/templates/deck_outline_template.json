@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "case_id": "REPLACE_WITH_CASE_ID",
+  "title": "REPLACE_DECK_TITLE",
+  "constraints": {
+    "slide_count_max": 12,
+    "audience": "REPLACE_audience",
+    "time_min": 15,
+    "min_font_pt": 14
+  },
+  "slides": [
+    {
+      "id": "s1",
+      "title": "REPLACE",
+      "claim": "REPLACE_ONE_LINE_CLAIM",
+      "bullets": [
+        {"level": 0, "text": "REPLACE"},
+        {"level": 1, "text": "REPLACE_supporting_detail"}
+      ],
+      "figures": [
+        {"ref": "REPLACE_Fig_2", "caption": "REPLACE", "source_page": "REPLACE_p.3"}
+      ],
+      "evidence": [
+        {"kind": "figure|table|section|page", "ref": "REPLACE", "location": "REPLACE", "quote": "REPLACE_optional"}
+      ],
+      "notes": "REPLACE_transition_emphasis_backup"
+    }
+  ]
+}
