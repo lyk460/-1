@@ -1,6 +1,6 @@
 # Minimal call example (illustrative)
 
-> Synthetic example showing the interface and the full five-stage flow. It is
+> Synthetic example showing the interface and the full six-stage flow. It is
 > NOT a formal test-case result; real results are produced by the evaluator on
 > the platform's fixed cases.
 
@@ -56,15 +56,20 @@ python3 scripts/run_pipeline.py --plan pipeline_plan.json --work-dir /app/work -
 
 ## 5. Illustrative output (excerpt)
 
-- `run.log`: one line per stage (import/clean/analyze/visualize/report) with
-  status, error (if any) and elapsed time.
+- `run.log`: one line per stage (import/clean/analyze/visualize/report/verify)
+  with status, error (if any) and elapsed time.
 - `cleaned/groups.csv`: 24 -> 10 rows (14 exact-duplicate groups removed).
 - `analysis/analysis.json`: one-way ANOVA p=0.0011, η²=0.8558, Tukey HSD
   significant pairs.
 - `viz/figures/bar_group.pdf|png`: baseline at 0, `Value (a.u.)` axis, mean ± SD
   error bars, significance stars.
-- `report.md`: numbers back-filled from the analysis JSON and figure captions.
-- `result.json`: `case_id`, `status`, `steps`, `uncertainty`, `exceptions`.
+- `report.md`: numbers back-filled from the analysis JSON — per-group n/mean/SD,
+  test statistic and p, effect size, post-hoc pairs.
+- `verify.json`: 12 checks all pass (cleaned rows = quality report = analysis,
+  figures exist, report back-filled, result schema).
+- `result.json`: `case_id`, `status`, `steps`, `pipeline` (command/version),
+  `verify`, `uncertainty`, `exceptions`.
 
 Each number in the report can be traced to `analysis.json` and the cleaned table,
-so the whole chain can be rerun and checked item by item.
+and `verify.json` re-checks the hand-offs, so the whole chain can be rerun and
+checked item by item.

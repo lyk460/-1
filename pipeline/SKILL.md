@@ -89,7 +89,12 @@ plan and the inferred field types, so the same plan runs on any same-shaped data
 Check `/app/output/run.log` (one line per stage with status/error), the cleaned
 table under `/app/output/cleaned/`, the analysis under
 `/app/output/analysis/analysis.json`, the figures under `/app/output/viz/`,
-and the final `report.md`. Confirm the report's numbers equal the analysis JSON.
+the final `report.md`, and the audit `/app/output/verify.json`. The driver runs
+the audit automatically as the last stage: it verifies the cleaned row count
+matches the quality report and the analysis, every declared figure exists, the
+report is back-filled from the analysis numbers, and `result.json` is well
+formed. `verify.all_pass: true` means the chain's hand-offs are internally
+consistent; re-run it standalone with `scripts/verify_chain.py` if needed.
 
 ### Phase 4 — Write the output contract
 `/app/output/result.json` must contain `case_id`, `status`, `steps` (per-stage
@@ -105,7 +110,8 @@ failure is named; never claim success for a broken chain.
 | clean | raw CSV | `cleaned/<table>.csv`, `change_log.jsonl`, `quality_report.json` |
 | analyze | cleaned CSV | `analysis/analysis.json`, `analysis/result.json`, `analysis/report.md` |
 | visualize | cleaned CSV | `viz/figures/*.pdf/*.png`, `viz/result.json` |
-| report | all above | `report.md`, `result.json`, `run.log` |
+| report | all above | `report.md` (numbers back-filled from analysis.json), `result.json`, `run.log` |
+| verify | all above | `verify.json` (audits row counts, figures, back-fill, result schema) |
 
 ## Output contract
 
@@ -143,6 +149,7 @@ Each stage can also be run alone (useful to debug one link):
 python3 scripts/clean_data.py  --plan cleaning_plan.json      --work-dir /app/work --out /app/output
 python3 scripts/analyze.py     --plan analysis_plan.json      --work-dir /app/output --out /app/output/analysis
 python3 scripts/visualize.py   --plan visualization_plan.json --work-dir /app/output --out /app/output/viz
+python3 scripts/verify_chain.py --out-dir /app/output -o /app/output/verify.json
 ```
 
 See `examples/minimal_example.md` for a complete call and illustrative output.

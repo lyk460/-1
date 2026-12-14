@@ -195,30 +195,105 @@ def load_json(path: Path):
     return None
 
 
+def fmt_p(p):
+    if p is None:
+        return "n/a"
+    try:
+        p = float(p)
+    except (TypeError, ValueError):
+        return str(p)
+    if p < 1e-4:
+        return f"{p:.2e}"
+    return f"{p:.4f}"
+
+
+def _num(v, nd=4):
+    try:
+        return f"{float(v):.{nd}g}"
+    except (TypeError, ValueError):
+        return str(v)
+
+
 def build_report(pipeline, out_dir: Path, steps):
     case_id = pipeline.get("case_id", "")
     title = (pipeline.get("report") or {}).get("title", "Data Analysis Report")
     md = [f"# {title}", "", f"- case_id: {case_id}", f"- generated: {now_iso()}", ""]
 
+    a = load_json(out_dir / "analysis" / "analysis.json")
     q = load_json(out_dir / "quality_report.json")
+
+    # --- 1. Data quality --------------------------------------------------
+    md += ["## 1. Data quality", ""]
+    dq = (a or {}).get("data_quality") or {}
     if q:
-        md += ["## 1. Data quality", ""]
         for t in q.get("tables", []):
             md += [f"- {t['table']}: rows {t['rows_before']} -> {t['rows_after']} "
-                   f"({t['duplicate_groups_removed']} duplicate groups removed)."]
-        md += [""]
+                   f"({t.get('duplicate_groups_removed', 0)} duplicate groups removed)."]
+    if dq.get("n_rows") is not None:
+        md += [f"- rows analyzed: {dq.get('n_rows_after_dedup', dq['n_rows'])} "
+               f"(duplicates removed: {dq.get('n_duplicates', 0)})."]
+    missing = dq.get("missing") or {}
+    outliers = dq.get("outliers") or {}
+    tot_miss = sum(v for v in missing.values() if isinstance(v, int))
+    tot_out = sum(v for v in outliers.values() if isinstance(v, int))
+    md += [f"- missing cells: {tot_miss} (by column: "
+           + ", ".join(f"{k}={v}" for k, v in missing.items() if v) + ")."]
+    md += [f"- outlier rows (IQR 1.5): {tot_out} (by column: "
+           + ", ".join(f"{k}={v}" for k, v in outliers.items() if v) + ")."]
+    md += [""]
 
-    a = load_json(out_dir / "analysis" / "analysis.json")
+    # --- 2. Analysis (numbers back-filled from analysis.json) -------------
     if a:
         md += ["## 2. Analysis", ""]
-        dq = a.get("data_quality") or {}
-        if dq.get("n_rows"):
-            md += [f"- rows analyzed: {dq['n_rows']} (after dedup), "
-                   f"duplicates removed: {dq.get('n_duplicates', 0)}."]
         for an in a.get("analyses", []):
-            md += [f"### {an.get('variable') or an.get('target') or 'analysis'}",
-                   f"- {an.get('interpretation', '')}", ""]
+            if "variable" in an and "group" in an:  # group comparison
+                md += [f"### {an['variable']} by {an['group']}", ""]
+                for g in an.get("groups", []):
+                    d = (an.get("per_group") or {}).get(g) or {}
+                    md += [f"- {g}: n={d.get('n')}, mean={_num(d.get('mean'))}, "
+                           f"sd={_num(d.get('sd'))}."]
+                t = an.get("test") or {}
+                md += [f"- test: {t.get('method', 'n/a')} "
+                       f"(statistic={_num(t.get('statistic'))}, p={fmt_p(t.get('p'))}); "
+                       f"reason: {t.get('why', '')}"]
+                es = an.get("effect_size") or {}
+                if "d" in es and es["d"] is not None:
+                    md += [f"- effect size: Cohen's d={_num(es['d'])} ({es.get('label', '')}) "
+                           f"95% CI [{_num(es.get('ci_lo'))}, {_num(es.get('ci_hi'))}]."]
+                elif es.get("eta_squared") is not None:
+                    md += [f"- effect size: eta-squared={_num(es['eta_squared'])}."]
+                elif es.get("epsilon_squared") is not None:
+                    md += [f"- effect size: epsilon-squared={_num(es['epsilon_squared'])}."]
+                ph = an.get("posthoc") or {}
+                if ph.get("pairs"):
+                    alpha = float((pipeline.get("analysis") or {}).get("alpha", 0.05))
+                    sig = [pp for pp in ph["pairs"]
+                           if (pp.get("p_adj", pp.get("p")) is not None
+                               and float(pp.get("p_adj", pp.get("p", 1))) < alpha)]
+                    md += [f"- post-hoc ({ph.get('method')}): {len(sig)} significant pair(s)."]
+                md += [f"- interpretation: {an.get('interpretation', '')}", ""]
+            elif "target" in an and "predictors" in an:  # regression
+                md += [f"### {an['target']} (regression)", ""]
+                for c in an.get("correlations", []):
+                    md += [f"- {c['predictor']}: Pearson r={_num(c['pearson_r'])} "
+                           f"(95% CI [{_num(c['ci_lo'])}, {_num(c['ci_hi'])}]), p={fmt_p(c['p'])}."]
+                for r in an.get("regressions", []):
+                    md += [f"- {r['predictor']}: slope={_num(r['slope'])} "
+                           f"(95% CI [{_num(r['slope_ci_lo'])}, {_num(r['slope_ci_hi'])}]), "
+                           f"R2={_num(r['r_squared'])}, p={fmt_p(r['p'])}."]
+                md += [f"- interpretation: {an.get('interpretation', '')}", ""]
+            else:  # descriptive + correlation
+                md += [f"### Descriptive statistics", ""]
+                for col, d in (an.get("descriptive") or {}).items():
+                    md += [f"- {col}: n={d.get('n')}, mean={_num(d.get('mean'))}, "
+                           f"sd={_num(d.get('sd'))}."]
+                if an.get("correlations"):
+                    md += ["", "Top pairwise correlations:"]
+                    for c in sorted(an["correlations"], key=lambda x: -abs(x["pearson_r"]))[:5]:
+                        md += [f"- {c['a']} x {c['b']}: r={_num(c['pearson_r'])}, p={fmt_p(c['p'])}."]
+                md += [f"- interpretation: {an.get('interpretation', '')}", ""]
 
+    # --- 3. Figures -------------------------------------------------------
     v = load_json(out_dir / "viz" / "result.json")
     if v:
         md += ["## 3. Figures", ""]
@@ -316,6 +391,21 @@ def main():
                 missing_refs.append(f"predictor={p}")
         if missing_refs:
             raise ValueError("referenced column(s) not in imported data: " + ", ".join(missing_refs))
+        # sanity: a declared group column should be low-cardinality categorical
+        group_warn = None
+        if a_cfg.get("group_col") and a_cfg["group_col"] in cols_set:
+            gc = a_cfg["group_col"]
+            col_idx = imp["columns"].index(gc)
+            distinct = set()
+            raw_csv = work_dir / imp["standardized_csv"]
+            if raw_csv.exists():
+                with open(raw_csv, newline="", encoding="utf-8", errors="replace") as fh:
+                    for row in csv.reader(fh):
+                        if len(row) > col_idx:
+                            distinct.add(row[col_idx])
+            if len(distinct) > 20:
+                group_warn = (f"group_col '{gc}' has {len(distinct)} distinct values; "
+                              "confirm it is a categorical factor, not a measurement")
         aplan = build_analysis_plan(pipeline, table_id)
         (work_dir / "analysis_plan.json").write_text(
             json.dumps(aplan, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -324,7 +414,8 @@ def main():
                         "--work-dir", str(out_dir), "--out", str(out_dir / "analysis")], work_dir)
         ok = r["returncode"] == 0
         checkpoint("analyze", "success" if ok else "failed",
-                   extra={"returncode": r["returncode"]},
+                   extra={"returncode": r["returncode"],
+                          "group_cardinality_warning": group_warn},
                    error=None if ok else r["stderr"],
                    elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
     except Exception as e:  # noqa: BLE001
@@ -364,6 +455,20 @@ def main():
         checkpoint("report", "failed", error=e,
                    elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
 
+    # stage 6: verify (audit the hand-offs without recomputing)
+    t0 = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        r = run_script("verify_chain.py", ["--out-dir", str(out_dir),
+                                           "-o", str(out_dir / "verify.json")], out_dir)
+        ok = r["returncode"] == 0
+        checkpoint("verify", "success" if ok else "failed",
+                   extra={"returncode": r["returncode"], "output": "verify.json"},
+                   error=None if ok else r["stdout"] or r["stderr"],
+                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+    except Exception as e:  # noqa: BLE001
+        checkpoint("verify", "failed", error=e,
+                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+
     return _finalize(pipeline, out_dir, steps, log_lines)
 
 
@@ -372,11 +477,20 @@ def _finalize(pipeline, out_dir, steps, log_lines, fatal=None):
     (out_dir / "run.log").write_text("\n".join(log_lines), encoding="utf-8")
     status = "failed" if fatal else ("success" if all(
         s["status"] in ("success", "skipped") for s in steps) else "partial")
+    verify = load_json(out_dir / "verify.json")
     result = {
         "case_id": case_id,
         "status": status,
         "steps": steps,
-        "pipeline": {"script_version": SCRIPT_VERSION, "plan": pipeline.get("__plan__", "")},
+        "pipeline": {
+            "script_version": SCRIPT_VERSION,
+            "plan": pipeline.get("__plan__", ""),
+            "command": " ".join(sys.argv),
+            "python": sys.version.split()[0],
+        },
+        "verify": {"all_pass": verify.get("all_pass"),
+                   "failed_checks": [c["name"] for c in verify.get("checks", []) if not c["pass"]]
+                   } if verify else None,
         "uncertainty": [s for s in steps if s["status"] == "failed"],
         "exceptions": [s.get("error") for s in steps if s.get("error")],
     }
