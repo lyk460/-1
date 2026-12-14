@@ -1,0 +1,14 @@
+{
+  "case_id": "REPLACE_WITH_CASE_ID",
+  "file_name": "figure.tiff",
+  "format": "tiff",
+  "width_in": 6.0,
+  "height_in": 4.0,
+  "dpi": 300,
+  "color_mode": "RGB",
+  "compression": "lzw",
+  "font_embed": false,
+  "transparency": false,
+  "line_width": 1.0,
+  "max_file_size_mb": 20.0
+}
