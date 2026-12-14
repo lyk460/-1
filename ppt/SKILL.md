@@ -73,32 +73,54 @@ For every slide, fill `evidence` with the paper location (figure/table/section/
 page) and, where useful, the exact quote. Fill `figures` with the paper's own
 number and caption — do not renumber.
 
-### Phase 4 — Build the deck
+### Phase 4 — Inspect the template and build the deck
 
 ```bash
+python3 scripts/inspect_template.py /app/work/template.pptx -o template_report.json
 python3 scripts/build_deck.py --outline deck_outline.json \
-  --template /app/work/template.pptx --output /app/output/deck.pptx
+  --template /app/work/template.pptx --output /app/output/deck.pptx \
+  --work-dir /app/work
 ```
 
 If the template argument is `blank`, a default deck is created. The script fills
-titles, leveled bullets, figure references, and speaker notes, then re-opens the
-file to verify the declared slides and notes are present. It also writes
-`deck.evidence_map.json` and `deck.summary.json`.
+titles, leveled bullets, **figure images** (an outline figure with an `image`
+path is inserted proportionally — never stretched; a missing image becomes a
+labelled placeholder plus a recorded exception), and speaker notes. It picks a
+real body layout (OBJECT/BODY placeholder, not a subtitle), respects per-slide
+`layout` overrides and `min_font_pt`, then re-opens the file to verify the
+declared slides and notes are present **and that no notes merely repeat the
+slide's bullets** (`notes_distinct_from_bullets`). It also writes
+`deck.evidence_map.json`, `deck.summary.json`, and `deck.layout_map.json` — the
+per-slide master/layout/placeholder inheritance record.
 
 ### Phase 5 — Speaker notes
 Write `notes` for each slide: the transition from the previous slide, what to
-emphasize, and one backup fact for Q&A. Never paste the bullet text.
+emphasize, and one backup fact for Q&A. Never paste the bullet text — the
+builder flags any slide where notes equal bullets.
 
 ### Phase 6 — Render and check
-Export a PDF preview with the office renderer. Check: no text overflow, no
-clipped figures, fonts intact, page count matches. Re-run build_deck after any
-fix; keep a change record.
+Export a PDF preview with the office renderer, then verify both the deck and
+the export:
+
+```bash
+python3 scripts/check_deck.py /app/output/deck.pptx \
+  --template-report template_report.json --min-font-pt 14 -o /app/output/deck_check.json
+python3 scripts/check_export.py --deck /app/output/deck.pptx \
+  --pdf /app/output/deck.pdf -o /app/output/export_check.json
+```
+
+`check_deck.py`: no text overflow (estimate), fonts on the template theme,
+layouts from the template, font-size floor, page count. `check_export.py`:
+PDF pages = slides, aspect unchanged, fonts embedded, no pictures lost, no
+blank text page. Re-run build_deck after any fix; keep a change record.
 
 ### Phase 7 — Deliver under `/app/output`
 - `deck.pptx` — the editable deck.
 - `deck.pdf` — the rendered preview.
 - `deck.evidence_map.json` — per-slide paper locations.
+- `deck.layout_map.json` — per-slide template inheritance record.
 - `deck.summary.json` — slide/notes/evidence coverage + checks.
+- `template_report.json`, `deck_check.json`, `export_check.json`.
 - `result.json` — `case_id` + `output_contract` fields + `status`, `deck`,
   `evidence_map`, `render`, `uncertainty`, `exceptions`.
 
@@ -133,9 +155,13 @@ declares. When no contract is declared, use:
   extra slides.
 - **Render fails** → keep the editable source and report the failure honestly.
 
-## Using the bundled tool
+## Using the bundled tools
 
-- `scripts/build_deck.py --outline deck_outline.json --template <template.pptx|blank> --output <deck.pptx>`
+- `scripts/inspect_template.py <template.pptx> -o template_report.json`
+- `scripts/build_deck.py --outline deck_outline.json --template <template.pptx|blank> --output <deck.pptx> --work-dir <dir>`
+  (also writes `deck.layout_map.json` and flags notes that repeat bullets)
+- `scripts/check_deck.py <deck.pptx> --template-report template_report.json --min-font-pt 14 -o deck_check.json`
+- `scripts/check_export.py --deck <deck.pptx> --pdf <deck.pdf> -o export_check.json`
 - Dependency: `python-pptx`. If it is not installed, run `pip install python-pptx`
   once before building; the script reports a clear error if the module is missing.
 

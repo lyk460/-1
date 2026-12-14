@@ -16,23 +16,32 @@ Four beats: problem (existing methods fail under condition C), method (two-stage
 pipeline M), key result (F1 0.80 -> 0.92, +12%), limitation (needs labeled data).
 One claim per slide, each with a paper location. See `templates/deck_outline_template.json`.
 
-## 3. Build the deck
+## 3. Inspect the template and build
 
 ```bash
+python3 scripts/inspect_template.py template.pptx -o template_report.json
 python3 scripts/build_deck.py --outline deck_outline.json \
-  --template template.pptx --output /app/output/deck.pptx
+  --template template.pptx --output /app/output/deck.pptx --work-dir /app/work
 ```
+
+A figure entry with `"image": "figs/fig3.png", "mode": "cite"` is inserted
+proportionally; a missing image becomes a labelled placeholder plus a recorded
+exception. The builder writes `deck.evidence_map.json`, `deck.summary.json`
+(including `notes_distinct_from_bullets`), and `deck.layout_map.json`.
 
 ## 4. Illustrative output
 
 - `deck.pptx` — 5 editable slides (title, problem, method, results, limitations)
-  with leveled bullets, the figure reference "Fig. 3 — accuracy vs baseline
-  (p.7)", and speaker notes on every slide.
-- `deck.evidence_map.json` — per slide, the paper location and quote, e.g.
-  `{"id":"s3","title":"Results","evidence":[{"kind":"figure","ref":"Fig. 3","location":"Results, p.7","quote":"M improves F1 from 0.80 to 0.92"}]}`.
+  with leveled bullets, the figure "Fig. 3 — accuracy vs baseline (p.7)" inserted
+  proportionally, and speaker notes on every slide (none repeating the bullets).
+- `deck.layout_map.json` — per slide: layout name, master, placeholders filled,
+  pictures inserted.
 - `deck.summary.json` — `slide_count_matches: true`, `notes_present: true`,
-  `slides_with_evidence: 4`.
-- `deck.pdf` — rendered preview from the office renderer.
+  `notes_distinct_from_bullets: true`, `slides_with_evidence: 4`.
+- `deck_check.json` — fonts on theme, layouts from template, font-size floor,
+  overflow estimate.
+- `export_check.json` — PDF pages = slides, aspect unchanged, fonts embedded,
+  no pictures lost.
 - `result.json` — `case_id`, `status`, `deck`, `evidence_map`, `render`.
 
 The numbers 0.80 and 0.92 come from the paper, not from memory; each slide can be

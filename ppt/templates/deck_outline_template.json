@@ -18,7 +18,8 @@
         {"level": 1, "text": "REPLACE_supporting_detail"}
       ],
       "figures": [
-        {"ref": "REPLACE_Fig_2", "caption": "REPLACE", "source_page": "REPLACE_p.3"}
+        {"ref": "REPLACE_Fig_2", "caption": "REPLACE", "source_page": "REPLACE_p.3",
+         "mode": "redraw|cite", "image": "REPLACE_optional_image_path_or_omit"}
       ],
       "evidence": [
         {"kind": "figure|table|section|page", "ref": "REPLACE", "location": "REPLACE", "quote": "REPLACE_optional"}

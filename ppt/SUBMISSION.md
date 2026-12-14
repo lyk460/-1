@@ -8,23 +8,25 @@
 
 ## 好作品
 
-交付一个可复用的 Skill（`SKILL.md` + `scripts/build_deck.py`（python-pptx）+ 模板 + 示例）：
+交付一个可复用的 Skill（`SKILL.md` + `scripts/inspect_template.py` + `scripts/build_deck.py` + `scripts/check_deck.py` + `scripts/check_export.py`（python-pptx + 标准库）+ 模板 + 示例）：
 
 1. **主线提取**：读论文（pdf-text，仅图片页用 OCR），形成问题/方法/关键结果/局限四拍骨架，区分主结论与支撑细节，不按段落顺序搬运。
 2. **页结构与分层**：`deck_outline.json` 一页一主张，要点为短句，层级受控，页数不超约束。
-3. **图表引用与证据保留**：每页 `evidence` 定位论文图/表/章节/页码并附原句，`figures` 用论文原始编号与图注，不重编号、不改数值单位。
-4. **讲解备注**：每页 `notes` 写过渡、强调点与被问时的补充证据，不重复页面文字。
-5. **模板约束与版面**：`build_deck.py` 用模板布局的标题/正文占位符填充，层级字号受 `min_font_pt` 下限约束，长文本折为短句。
-6. **导出渲染与可编辑**：脚本写出后重开文件校验页数与备注是否齐备，再用 office renderer 导出 PDF 预览检查溢出/字体/裁剪，保留修改记录。
+3. **图表引用与证据保留**：每页 `evidence` 定位论文图/表/章节/页码并附原句，`figures` 用论文原始编号与图注；带 `image` 路径的图**等比插入版面**（不拉伸变形），图源缺失时插入带标注的占位文本并记 exception。
+4. **讲解备注**：每页 `notes` 写过渡、强调点与被问时的补充证据；构建时机器校验**备注不重复页面文字**（`notes_distinct_from_bullets`，复述页被点名）。
+5. **模板约束与版面**：`inspect_template.py` 探查母版/版式/占位符/主题字体；`build_deck.py` 选用真正的正文版式（OBJECT/BODY 占位符），`min_font_pt` 字号下限，并输出 `deck.layout_map.json`——逐页记录母版/版式/占位符继承关系；`check_deck.py` 对照主题字体与字号下限做整册批量校验。
+6. **导出渲染与可编辑**：office renderer 导出 PDF 后，`check_export.py` 核对页数=页数、纵横比不变、字体已嵌入、图片不丢失、文本页不空白，失败项逐一点名。
 
-**调用**：`python3 scripts/build_deck.py --outline deck_outline.json --template template.pptx --output deck.pptx`（`--template blank` 则建默认版式）。**输入**：论文 PDF + 模板 PPTX + 听众/时长/页数约束。**输出**：`deck.pptx`、`deck.pdf`、`deck.evidence_map.json`、`deck.summary.json`、`result.json`（含 `case_id` 与题面 `output_contract` 字段）。**不处理**：论文精读结论生成、科研绘图设计美化、写作润色。**硬约束**：不按段落搬运、一页一主张、证据可回溯、数值单位逐字保留、备注不重复页面、模板版式不破坏、可复跑。
+**调用**：`inspect_template.py` 探查 → `build_deck.py --outline deck_outline.json --template template.pptx --output deck.pptx --work-dir <dir>` → `check_deck.py` → `check_export.py`（`--template blank` 则建默认版式）。**输入**：论文 PDF + 模板 PPTX + 听众/时长/页数约束。**输出**：`deck.pptx`、`deck.pdf`、`deck.evidence_map.json`、`deck.layout_map.json`、`deck.summary.json`、`deck_check.json`、`export_check.json`、`result.json`（含 `case_id` 与题面 `output_contract` 字段）。**不处理**：论文精读结论生成、科研绘图设计美化、写作润色。**硬约束**：不按段落搬运、一页一主张、证据可回溯、数值单位逐字保留、备注不重复页面、模板版式不破坏、导出与 pptx 一致可机器核对、可复跑。
 
 ## 好效果
 
 用自备合成样例实际验证过（非平台正式案例，未编造基准分数）：
 
-- 从 5 页结构化大纲（标题/主张/要点/图注/证据/备注）经 `build_deck.py` 生成可编辑 PPTX，重开后校验：声明 5 页 = 实际 5 页、5 页均有备注、4 页带论文证据定位，`slide_count_matches`/`notes_present`/`editable` 均为 true。
+- 从 5 页结构化大纲（标题/主张/要点/图注/证据/备注）生成可编辑 PPTX：声明 5 页 = 实际 5 页、5 页均有备注、4 页带论文证据定位，`slide_count_matches`/`notes_present`/`editable` 均为 true。
+- **图表等比入稿**：4×2 英寸测试图插入版面后实测 4.4×2.2 英寸（比例不变）；缺失图源页生成占位文本并记 1 条 exception。
+- **备注复述检测**：把某页备注改为与要点逐字相同后，构建报告 `notes_echoing_bullets: ["s1"]`、`notes_distinct_from_bullets: false`；正常大纲则通过。
+- **继承与批量校验**：`layout_map.json` 逐页记录 Title Slide/Title and Content 与占位符填充；`check_deck.py` 主题字体对照与字号下限共 8 项全过；`check_export.py` 对 5 页 Type-42 字体含图 PDF 5 项全过。
 - 证据映射以 JSON 单独落盘，每页可回溯到图/表/章节/页码与原文引用，数值（如 F1 0.80→0.92）随大纲原样写入、不改写。
-- 备注与页面文字分离（写过渡/强调/补充证据，不重复要点），满足"讲解备注不重复页面文字"的要求。
 
 已知限制：主线提取与页级改写的质量取决于读入论文的完整性与语言模型判断，脚本只负责忠实渲染大纲并做结构校验，不自动评判主线是否"正确"；PDF 渲染预览依赖运行环境的 office renderer，脚本本身不产 PDF（由 Skill 步骤调用渲染工具）。这些在 `SKILL.md` 的流程与异常处理中均已写明。
