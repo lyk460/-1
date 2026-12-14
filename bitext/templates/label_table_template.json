@@ -1,0 +1,30 @@
+{
+  "schema_version": "1.0",
+  "case_id": "REPLACE_WITH_CASE_ID",
+  "language": "REPLACE_zh_or_en_or_bilingual",
+  "labels": [
+    {
+      "id": "L1",
+      "position": "REPLACE_position_or_object",
+      "original": "REPLACE_ORIGINAL_TEXT",
+      "correct_zh": "REPLACE_CORRECT_CHINESE",
+      "correct_en": "REPLACE_CORRECT_ENGLISH"
+    }
+  ],
+  "units": [
+    {
+      "id": "U1",
+      "position": "REPLACE",
+      "original": "REPLACE",
+      "correct": "REPLACE"
+    }
+  ],
+  "symbols": [
+    {
+      "id": "S1",
+      "position": "REPLACE",
+      "original": "REPLACE",
+      "correct": "REPLACE"
+    }
+  ]
+}
