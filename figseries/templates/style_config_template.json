@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "series_id": "REPLACE_WITH_SERIES_ID",
+  "palette": [
+    "#FFFFFF",
+    "#F2F2F2",
+    "#0072B2",
+    "#E69F00",
+    "#404040",
+    "#000000"
+  ],
+  "fonts": [
+    "Arial",
+    "font-size:10",
+    "font-size:14"
+  ],
+  "stroke_widths": [
+    1.0,
+    1.2
+  ],
+  "objects": {
+    "REPLACE_OBJECT_TYPE": {
+      "asset": "assets/REPLACE_ASSET.svg",
+      "fill": "#0072B2",
+      "stroke": "#000000",
+      "stroke_width": 1.0,
+      "rule": "REPLACE_ONE_LINE_RENDERING_RULE"
+    }
+  },
+  "layout": {
+    "orientation": "REPLACE_left-to-right_or_top-to-bottom",
+    "background": "#FFFFFF",
+    "grid": false
+  }
+}

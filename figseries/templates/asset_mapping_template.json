@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "series_id": "REPLACE_WITH_SERIES_ID",
+  "figures": {
+    "REPLACE_FIGURE_ID": {
+      "file": "figures/REPLACE_FIGURE_ID.svg",
+      "orientation": "REPLACE_left-to-right_or_top-to-bottom",
+      "objects": {
+        "REPLACE_OBJECT_TYPE": {
+          "asset": "assets/REPLACE_ASSET.svg",
+          "count": "REPLACE_COUNT"
+        }
+      }
+    }
+  }
+}
