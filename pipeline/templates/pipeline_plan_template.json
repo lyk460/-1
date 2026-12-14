@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "case_id": "REPLACE_WITH_CASE_ID",
+  "raw": {
+    "kind": "sqlite",
+    "path": "raw/data.db",
+    "table": "REPLACE_WITH_TABLE_NAME",
+    "delimiter": ","
+  },
+  "table_id": "REPLACE_TABLE_ID",
+  "clean": {
+    "dedup": true
+  },
+  "analysis": {
+    "group_col": "REPLACE_OR_NULL",
+    "target_col": "REPLACE_OR_NULL",
+    "predictors": ["REPLACE_OR_EMPTY"],
+    "numeric_cols": ["REPLACE_OR_EMPTY"],
+    "alpha": 0.05
+  },
+  "visualization": {
+    "figures": [
+      {
+        "id": "fig1",
+        "type": "bar",
+        "x": "REPLACE_GROUP_COLUMN",
+        "y": "REPLACE_NUMERIC_COLUMN",
+        "xlabel": "Group",
+        "ylabel": "Value",
+        "xunit": "",
+        "yunit": "REPLACE_UNIT",
+        "errorbar": "sd",
+        "source": "REPLACE_DATASET_NAME"
+      }
+    ],
+    "export": {
+      "dpi": 300,
+      "width_in": 3.5,
+      "height_in": 2.6,
+      "svg": true
+    }
+  },
+  "report": {
+    "title": "REPLACE_REPORT_TITLE"
+  }
+}

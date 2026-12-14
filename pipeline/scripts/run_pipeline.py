@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Multi-step scientific data-analysis pipeline driver.
+
+Orchestrates five stages in one environment, each consuming the previous
+stage's artifacts, with checkpoints, an audit trail, and honest partial results:
+
+  1. import     SQLite/CSV -> standardized CSV + inferred field map
+  2. clean      exact-dedup, missing/outlier marking -> cleaned table + change log
+  3. analyze    descriptive + inferential stats -> analysis.json
+  4. visualize  publication-grade figures -> figures/ + captions
+  5. report     numbers back-filled from computed JSON -> report.md
+
+Stages 2-4 reuse the bundled, independently tested scripts clean_data.py,
+analyze.py and visualize.py. Each stage writes a checkpoint JSON and a run.log
+line; a failing stage records its error and does not erase earlier artifacts.
+
+Dependencies: numpy, scipy, matplotlib (scientific-python), stdlib sqlite3/csv.
+Deterministic; no randomness.
+"""
+import argparse
+import csv
+import datetime
+import hashlib
+import json
+import math
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPT_VERSION = "1.0.0"
+
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def try_float(x):
+    if x is None:
+        return None
+    s = str(x).strip()
+    if s == "":
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        try:
+            return float(s.replace(",", ""))
+        except ValueError:
+            return None
+
+
+def is_numeric(vals):
+    n = 0
+    for v in vals:
+        if str(v).strip() == "":
+            continue
+        n += 1
+        if try_float(v) is None:
+            return False
+    return n > 0
+
+
+# ---------------------------------------------------------------------------
+# stage 1: import
+# ---------------------------------------------------------------------------
+
+def import_stage(raw_cfg, table_id, work_dir: Path):
+    kind = (raw_cfg.get("kind") or "csv").lower()
+    path = work_dir / raw_cfg["path"]
+    if kind in ("sqlite", "db", "sqlite3"):
+        conn = sqlite3.connect(str(path))
+        cur = conn.cursor()
+        tables = [r[0] for r in cur.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()]
+        table = raw_cfg.get("table")
+        if table not in tables:
+            table = tables[0] if tables else None
+        if table is None:
+            conn.close()
+            raise ValueError("no usable table in SQLite database")
+        rows = cur.execute(f'SELECT * FROM "{table}"').fetchall()
+        cols = [d[0] for d in cur.description]
+        conn.close()
+        rows = [list(r) for r in rows]
+        source = f"sqlite:{raw_cfg['path']}#{table}"
+    else:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        first = text.splitlines()[0] if text.splitlines() else ""
+        delim = raw_cfg.get("delimiter") or ("," if "," in first else "\t")
+        reader = csv.reader(text.splitlines(), delimiter=delim)
+        data = [r for r in reader]
+        if not data:
+            raise ValueError("empty CSV input")
+        cols = [c.strip() for c in data[0]]
+        rows = data[1:]
+        source = raw_cfg["path"]
+
+    raw_dir = work_dir / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    out_csv = raw_dir / f"{table_id}.csv"
+    with open(out_csv, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(cols)
+        for r in rows:
+            w.writerow(r)
+
+    col_vals = {c: [r[i] if i < len(r) else "" for r in rows] for i, c in enumerate(cols)}
+    field_map = [{"column": c, "inferred_type": "numeric" if is_numeric(col_vals[c]) else "text",
+                  "missing_count": sum(1 for v in col_vals[c] if str(v).strip() == "")}
+                 for c in cols]
+
+    return {
+        "stage": "import", "status": "success", "source": source,
+        "columns": cols, "n_rows": len(rows), "standardized_csv": f"raw/{table_id}.csv",
+        "field_map": field_map,
+    }
+
+
+# ---------------------------------------------------------------------------
+# stage 2-4: sub-process steps
+# ---------------------------------------------------------------------------
+
+def run_script(name, args_list, cwd):
+    scripts_dir = Path(__file__).parent
+    cmd = [sys.executable, str(scripts_dir / name)] + args_list
+    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True)
+    return {"returncode": proc.returncode, "stdout": proc.stdout[-4000:],
+            "stderr": proc.stderr[-4000:]}
+
+
+def build_clean_plan(pipeline, table_id, import_info):
+    cols = import_info["columns"]
+    field_map = {f["column"]: f for f in import_info["field_map"]}
+    clean_cfg = pipeline.get("clean") or {}
+    fields = []
+    for c in cols:
+        f = field_map.get(c, {})
+        d = {"name": c, "dtype": "float" if f.get("inferred_type") == "numeric" else "text"}
+        fields.append(d)
+    plan = {
+        "schema_version": "1.0", "case_id": pipeline.get("case_id", ""),
+        "tables": [{
+            "id": table_id, "path": f"raw/{table_id}.csv", "format": "csv",
+            "header": True, "fields": fields,
+            "primary_key": cols if clean_cfg.get("dedup", True) else [],
+            "dedup_keep": "first",
+        }],
+    }
+    return plan
+
+
+def build_analysis_plan(pipeline, table_id):
+    a = pipeline.get("analysis") or {}
+    return {
+        "schema_version": "1.0", "case_id": pipeline.get("case_id", ""),
+        "data": {"kind": "csv", "path": f"cleaned/{table_id}.csv"},
+        "group_col": a.get("group_col"), "target_col": a.get("target_col"),
+        "predictors": list(a.get("predictors") or []),
+        "numeric_cols": list(a.get("numeric_cols") or []),
+        "alpha": float(a.get("alpha", 0.05)), "dedup": False,
+    }
+
+
+def build_viz_plan(pipeline, table_id):
+    v = pipeline.get("visualization") or {}
+    return {
+        "schema_version": "1.0", "case_id": pipeline.get("case_id", ""),
+        "data": {"kind": "csv", "path": f"cleaned/{table_id}.csv"},
+        "figures": list(v.get("figures") or []),
+        "export": v.get("export") or {"dpi": 300, "width_in": 3.5, "height_in": 2.6, "svg": True},
+    }
+
+
+# ---------------------------------------------------------------------------
+# stage 5: report (numbers back-filled from computed JSON)
+# ---------------------------------------------------------------------------
+
+def load_json(path: Path):
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def build_report(pipeline, out_dir: Path, steps):
+    case_id = pipeline.get("case_id", "")
+    title = (pipeline.get("report") or {}).get("title", "Data Analysis Report")
+    md = [f"# {title}", "", f"- case_id: {case_id}", f"- generated: {now_iso()}", ""]
+
+    q = load_json(out_dir / "quality_report.json")
+    if q:
+        md += ["## 1. Data quality", ""]
+        for t in q.get("tables", []):
+            md += [f"- {t['table']}: rows {t['rows_before']} -> {t['rows_after']} "
+                   f"({t['duplicate_groups_removed']} duplicate groups removed)."]
+        md += [""]
+
+    a = load_json(out_dir / "analysis" / "analysis.json")
+    if a:
+        md += ["## 2. Analysis", ""]
+        dq = a.get("data_quality") or {}
+        if dq.get("n_rows"):
+            md += [f"- rows analyzed: {dq['n_rows']} (after dedup), "
+                   f"duplicates removed: {dq.get('n_duplicates', 0)}."]
+        for an in a.get("analyses", []):
+            md += [f"### {an.get('variable') or an.get('target') or 'analysis'}",
+                   f"- {an.get('interpretation', '')}", ""]
+
+    v = load_json(out_dir / "viz" / "result.json")
+    if v:
+        md += ["## 3. Figures", ""]
+        for f in v.get("figures", []):
+            cap = f.get("caption") or ""
+            files = ", ".join(f.get("files", {}).values())
+            md += [f"- **{f.get('id', '')}** ({f.get('type', '')}): {cap}", f"  - files: {files}"]
+        md += [""]
+
+    md += ["## 4. Steps", ""]
+    for s in steps:
+        md += [f"- {s['stage']}: {s['status']} ({s.get('elapsed_s', '?')}s)"]
+        if s.get("error"):
+            md += [f"  - error: {s['error']}"]
+    md += [""]
+    return "\n".join(md)
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+def main():
+    ap = argparse.ArgumentParser(description="Multi-step data analysis pipeline")
+    ap.add_argument("--plan", required=True)
+    ap.add_argument("--work-dir", default=".")
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+
+    pipeline = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+    work_dir = Path(args.work_dir)
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    case_id = pipeline.get("case_id", "")
+    table_id = pipeline.get("table_id", "data")
+    steps = []
+    log_lines = []
+
+    def checkpoint(stage, status, extra=None, error=None, elapsed_s=None):
+        rec = {"stage": stage, "status": status, "case_id": case_id,
+               "at": now_iso(), "elapsed_s": elapsed_s}
+        if extra:
+            rec.update(extra)
+        if error:
+            rec["error"] = str(error)
+        steps.append(rec)
+        log_lines.append(json.dumps(rec, ensure_ascii=False))
+
+    # stage 1: import
+    t0 = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        imp = import_stage(pipeline.get("raw") or {}, table_id, work_dir)
+        checkpoint("import", "success", extra=imp,
+                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+    except Exception as e:  # noqa: BLE001
+        checkpoint("import", "failed", error=e,
+                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+        return _finalize(pipeline, out_dir, steps, log_lines, fatal=e)
+
+    # stage 2: clean
+    t0 = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        clean_plan = build_clean_plan(pipeline, table_id, imp)
+        (work_dir / "cleaning_plan.json").write_text(
+            json.dumps(clean_plan, ensure_ascii=False, indent=2), encoding="utf-8")
+        r = run_script("clean_data.py",
+                       ["--plan", str(work_dir / "cleaning_plan.json"),
+                        "--work-dir", str(work_dir), "--out", str(out_dir)], work_dir)
+        ok = r["returncode"] == 0
+        checkpoint("clean", "success" if ok else "failed",
+                   extra={"returncode": r["returncode"]},
+                   error=None if ok else r["stderr"],
+                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+    except Exception as e:  # noqa: BLE001
+        checkpoint("clean", "failed", error=e,
+                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+
+    # stage 3: analyze (only if cleaned table exists)
+    t0 = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        cleaned = out_dir / "cleaned" / f"{table_id}.csv"
+        if not cleaned.exists():
+            raise FileNotFoundError(f"cleaned table missing: {cleaned}")
+        # validate referenced columns against the imported schema
+        a_cfg = pipeline.get("analysis") or {}
+        cols_set = set(imp["columns"])
+        missing_refs = []
+        if a_cfg.get("group_col") and a_cfg["group_col"] not in cols_set:
+            missing_refs.append(f"group_col={a_cfg['group_col']}")
+        if a_cfg.get("target_col") and a_cfg["target_col"] not in cols_set:
+            missing_refs.append(f"target_col={a_cfg['target_col']}")
+        for p in a_cfg.get("predictors") or []:
+            if p not in cols_set:
+                missing_refs.append(f"predictor={p}")
+        if missing_refs:
+            raise ValueError("referenced column(s) not in imported data: " + ", ".join(missing_refs))
+        aplan = build_analysis_plan(pipeline, table_id)
+        (work_dir / "analysis_plan.json").write_text(
+            json.dumps(aplan, ensure_ascii=False, indent=2), encoding="utf-8")
+        r = run_script("analyze.py",
+                       ["--plan", str(work_dir / "analysis_plan.json"),
+                        "--work-dir", str(out_dir), "--out", str(out_dir / "analysis")], work_dir)
+        ok = r["returncode"] == 0
+        checkpoint("analyze", "success" if ok else "failed",
+                   extra={"returncode": r["returncode"]},
+                   error=None if ok else r["stderr"],
+                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+    except Exception as e:  # noqa: BLE001
+        checkpoint("analyze", "failed", error=e,
+                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+
+    # stage 4: visualize
+    t0 = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        vplan = build_viz_plan(pipeline, table_id)
+        if vplan["figures"]:
+            (work_dir / "visualization_plan.json").write_text(
+                json.dumps(vplan, ensure_ascii=False, indent=2), encoding="utf-8")
+            r = run_script("visualize.py",
+                           ["--plan", str(work_dir / "visualization_plan.json"),
+                            "--work-dir", str(out_dir), "--out", str(out_dir / "viz")], work_dir)
+            ok = r["returncode"] == 0
+            checkpoint("visualize", "success" if ok else "failed",
+                       extra={"returncode": r["returncode"]},
+                       error=None if ok else r["stderr"],
+                       elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+        else:
+            checkpoint("visualize", "skipped", extra={"reason": "no figures in plan"},
+                       elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+    except Exception as e:  # noqa: BLE001
+        checkpoint("visualize", "failed", error=e,
+                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+
+    # stage 5: report
+    t0 = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        report_md = build_report(pipeline, out_dir, steps)
+        (out_dir / "report.md").write_text(report_md, encoding="utf-8")
+        checkpoint("report", "success", extra={"output": "report.md"},
+                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+    except Exception as e:  # noqa: BLE001
+        checkpoint("report", "failed", error=e,
+                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
+
+    return _finalize(pipeline, out_dir, steps, log_lines)
+
+
+def _finalize(pipeline, out_dir, steps, log_lines, fatal=None):
+    case_id = pipeline.get("case_id", "")
+    (out_dir / "run.log").write_text("\n".join(log_lines), encoding="utf-8")
+    status = "failed" if fatal else ("success" if all(
+        s["status"] in ("success", "skipped") for s in steps) else "partial")
+    result = {
+        "case_id": case_id,
+        "status": status,
+        "steps": steps,
+        "pipeline": {"script_version": SCRIPT_VERSION, "plan": pipeline.get("__plan__", "")},
+        "uncertainty": [s for s in steps if s["status"] == "failed"],
+        "exceptions": [s.get("error") for s in steps if s.get("error")],
+    }
+    (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return result
+
+
+if __name__ == "__main__":
+    main()
