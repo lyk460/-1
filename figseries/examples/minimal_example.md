@@ -18,7 +18,9 @@ Then add `objects` (fill/stroke/rule per object type) and `layout` by hand.
 { "#ff0000": "#0072b2", "#00ff00": "#e69f00" }
 ```
 
-## 3. Restyle an existing figure in place
+## 3. Produce figures (two paths)
+
+**Existing SVG, style-only change** → restyle in place:
 
 ```bash
 python3 scripts/restyle_figure.py --restyle fig1.svg \
@@ -26,7 +28,12 @@ python3 scripts/restyle_figure.py --restyle fig1.svg \
   -o figures/fig1.svg --report reports/fig1.restyle.json
 ```
 
-Illustrative report:
+**Missing figure / raster input** → generate with the image model (shared
+Block-A style prompt, per-figure Block-B content, identical Block-C output
+constraints from `templates/figure_prompt_template.md`), then run the same
+restyler over the generated SVG to lock colors/fonts into the spec.
+
+Illustrative restyle report:
 
 ```json
 { "nodes_before": 4, "nodes_after": 4, "structure_preserved": true,
@@ -35,7 +42,7 @@ Illustrative report:
   "unmapped_colors": ["#000000"] }
 ```
 
-## 4. Verify style and content
+## 4. Verify (advisory, once)
 
 ```bash
 python3 scripts/validate_style.py --style-config style_config.json --figures figures/*.svg
@@ -46,6 +53,9 @@ python3 scripts/validate_style.py --check-content \
 # -> { "objects": [{ "object": "node", "expected": 2, "matched": 2, "pass": true }],
 #      "content_preserved": true }
 ```
+
+Fix cheap violations; record unresolved ones in `result.json.exceptions` —
+never delete finished figures to satisfy a check.
 
 ## 5. Deliver
 

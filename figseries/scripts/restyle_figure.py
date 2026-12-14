@@ -43,6 +43,8 @@ def normalize_color(c):
     c = c.strip()
     if not c or c.lower() in ("none", "transparent"):
         return None
+    if c.startswith("url("):  # paint server reference, not a color
+        return None
     c = c.lower()
     if c.startswith("rgb"):
         return c
