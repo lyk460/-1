@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "case_id": "REPLACE_WITH_CASE_ID",
+  "message": "REPLACE_what_changed_and_why",
+  "operations": [
+    {"op": "compress", "slide": "s1", "max_bullets": 2},
+    {"op": "expand", "slide": "s3", "note": "REPLACE_what_to_add"},
+    {"op": "change_audience", "audience": "reviewers"},
+    {"op": "change_language", "slide": "s5", "to": "en"},
+    {"op": "retitle", "slide": "s2", "title": "REPLACE"},
+    {"op": "replace_bullet", "slide": "s4", "index": 0, "text": "REPLACE"}
+  ]
+}
