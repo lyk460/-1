@@ -19,7 +19,7 @@ import json
 import sys
 from pathlib import Path
 
-SCRIPT_VERSION = "1.1.0"
+SCRIPT_VERSION = "1.2.0"
 
 
 def now_iso():
@@ -85,6 +85,26 @@ def init_cmd(ws, outline_path):
     return {"status": "initialized", "version": "v1", "workspace": str(p["ws"])}
 
 
+def outline_warnings(outline):
+    """Advisory completeness warnings, surfaced at commit time so problems are
+    caught while the change is still being versioned. Never blocks a commit."""
+    warnings = []
+    slides = outline.get("slides", [])
+    ids = [s.get("id") for s in slides]
+    dup = sorted({i for i in ids if ids.count(i) > 1})
+    if dup:
+        warnings.append(f"duplicate slide ids: {dup}")
+    for s in slides:
+        sid = s.get("id", "?")
+        if not (s.get("evidence") or "").__str__().strip():
+            warnings.append(f"{sid}: no evidence (paper location) attached")
+        if not (s.get("notes") or "").strip():
+            warnings.append(f"{sid}: no speaker notes")
+        if not (s.get("bullets") or []) and not (s.get("figures") or []):
+            warnings.append(f"{sid}: no bullets and no figures (empty page?)")
+    return warnings
+
+
 def commit_cmd(ws, outline_path, message):
     p = ws_paths(ws)
     if not p["history"].exists():
@@ -102,7 +122,8 @@ def commit_cmd(ws, outline_path, message):
     history.append({"version": ver, "message": message, "timestamp": now_iso(),
                     "parent": prev_ver})
     save(p["history"], history)
-    return {"status": "committed", "version": ver, "parent": prev_ver, "diff": d}
+    return {"status": "committed", "version": ver, "parent": prev_ver, "diff": d,
+            "warnings": outline_warnings(new)}
 
 
 def diff_cmd(ws, a, b):

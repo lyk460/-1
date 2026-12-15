@@ -55,6 +55,22 @@ versioning, and export — while keeping every page traceable to the source.
   `output_contract`.
 - The paper/research material and the template.
 
+## Delivery order and budget (read before starting)
+
+The runtime budget is limited (about 64 model requests / 900 s). Deliver in
+this order and stop adding steps when budget runs short:
+
+1. **Core deliverables first** — `deck.pptx`, `deck.evidence_map.json`,
+   `deck.summary.json`, `versions/` + `diffs/` + `history.json`, `result.json`.
+2. **Then the preview** — export `deck.pdf` with the office renderer.
+3. **Checks last, advisory only** — `template_report.json`, `edit_check.json`,
+   `deck_check.json`, `export_check.json`, `theme_change.json`, `deck_diff.json`.
+   A failed check is recorded in `result.json.exceptions`; it never blocks,
+   deletes, or rewrites a finished deliverable, and it never triggers a fix
+   loop. Fix something only when the fix is one command and budget remains.
+
+Never sacrifice a finished core deliverable for a green check.
+
 ## Workflow
 
 ### Phase 0 — Inventory
@@ -87,10 +103,36 @@ python3 scripts/deck_workspace.py -w /app/work/deck_ws commit \
 ```
 
 The commit produces a per-slide diff (added/removed slides, changed
-title/claim/bullets/notes/**figures**/evidence). Review the diff before
-proceeding — it is the audit trail for "what did this edit actually change".
+title/claim/bullets/notes/**figures**/evidence) plus advisory completeness
+warnings (missing evidence/notes). Review the diff before proceeding — it is
+the audit trail for "what did this edit actually change".
 
-### Phase 3 — Inspect the template and build the deck
+Then verify the edit kept the numbers and units intact:
+
+```bash
+python3 scripts/check_edit.py --before deck_outline.json \
+  --after deck_outline_v2.json -o /app/output/edit_check.json
+```
+
+A dropped number or unit (e.g. "0.92" disappeared while compressing) is named
+per slide; fix the outline and re-commit so the fix is versioned too. Numbers
+added during the edit are listed for review — they must come from the source.
+
+### Phase 3 — Figures: redraw from data or cite the original
+For a figure marked `mode: redraw` (you have the underlying data), re-render it
+to match the deck instead of pasting a bitmap:
+
+```bash
+python3 scripts/redraw_figure.py --data series.csv --chart bar \
+  --x group --y accuracy,baseline --title "Accuracy by group" \
+  --ylabel "score" --out /app/work/fig3.png --font "Calibri" --dpi 300
+```
+
+`--y` accepts a comma list (grouped bars / multiple lines). A missing column or
+non-numeric value fails with a named error — in that case fall back to
+`mode: cite` with the original image. Never invent data to redraw.
+
+### Phase 4 — Inspect the template and build the deck
 
 ```bash
 python3 scripts/inspect_template.py /app/work/template.pptx -o template_report.json
@@ -102,15 +144,28 @@ python3 scripts/build_deck.py --outline deck_outline_v2.json \
 `--template blank` creates a default deck. The script fills titles, leveled
 bullets, **figure images** (an outline figure with an `image` path is inserted
 proportionally — never stretched; a missing image becomes a labelled
-placeholder plus a recorded exception), and speaker notes. It picks a real body
-layout (OBJECT/BODY placeholder), respects per-slide `layout` overrides and
-`min_font_pt`, then re-opens the file to verify slides, notes, and that **no
-notes merely repeat the bullets** (`notes_distinct_from_bullets`). It writes
-`deck.evidence_map.json`, `deck.summary.json`, and `deck.layout_map.json` — the
-per-slide master/layout/placeholder inheritance record.
+placeholder plus a recorded exception), and speaker notes. When the layout
+provides a PICTURE placeholder it is filled through the placeholder API;
+otherwise the image goes to the right half and the body text is narrowed to
+the left so text and image never overlap. It picks a real body layout
+(OBJECT/BODY placeholder; a PICTURE placeholder is never mistaken for the text
+body), respects per-slide `layout` overrides and `min_font_pt`, then re-opens
+the file to verify slides, notes, and that **no notes merely repeat the
+bullets** (`notes_distinct_from_bullets`). It writes `deck.evidence_map.json`,
+`deck.summary.json`, and `deck.layout_map.json` — the per-slide
+master/layout/placeholder inheritance record.
 
-### Phase 4 — Export and check
-Render a PDF preview with the office renderer, then verify deck and export:
+When the task asks to re-style the whole deck (e.g. change the font family),
+do it at the theme level, not text box by text box:
+
+```bash
+python3 scripts/set_theme.py /app/output/deck.pptx \
+  --major-font "Georgia" --minor-font "Calibri" -o /app/output/theme_change.json
+```
+
+### Phase 5 — Export and check
+Render a PDF preview with the office renderer, then verify deck and export —
+both checks are advisory (see "Delivery order and budget"):
 
 ```bash
 python3 scripts/check_deck.py /app/output/deck.pptx \
@@ -120,11 +175,12 @@ python3 scripts/check_export.py --deck /app/output/deck.pptx \
 ```
 
 `check_deck.py`: overflow estimate, fonts on theme, layouts from the template,
-font-size floor. `check_export.py`: PDF pages = slides, aspect unchanged, fonts
-embedded, no pictures lost, no blank text page. If a page broke, fix the
-outline and re-commit (so the fix is versioned too).
+font-size floor, **picture/text overlap**. `check_export.py`: PDF pages =
+slides, aspect unchanged, fonts embedded, no pictures lost, no blank text page.
+Record failures in `result.json.exceptions`; if a fix is one command, apply it
+and re-commit so the fix is versioned too.
 
-### Phase 5 — Iterate and roll back
+### Phase 6 — Iterate, roll back, and produce the before/after record
 For each round, commit a new version. To undo a bad edit:
 
 ```bash
@@ -134,13 +190,22 @@ python3 scripts/deck_workspace.py -w /app/work/deck_ws rollback --to v1
 `log` lists the whole history; `diff --from v1 --to v2` shows exactly what
 changed. The current version is always `/app/work/deck_ws/current.json`.
 
-### Phase 6 — Deliver under `/app/output`
+If the case provided a starting deck that you adapted, also produce the
+deck-level before/after record:
+
+```bash
+python3 scripts/diff_decks.py --before /app/work/start.pptx \
+  --after /app/output/deck.pptx -o /app/output/deck_diff.json
+```
+
+### Phase 7 — Deliver under `/app/output`
 - `deck.pptx` — editable deck (current version).
 - `deck.pdf` — rendered preview.
 - `deck.evidence_map.json` — per-slide source locations.
 - `deck.layout_map.json` — per-slide template inheritance record.
 - `deck.summary.json` — slide/notes/evidence coverage + checks.
-- `template_report.json`, `deck_check.json`, `export_check.json`.
+- `edit_check.json`, `template_report.json`, `deck_check.json`,
+  `export_check.json`, `theme_change.json`, `deck_diff.json` (as applicable).
 - `versions/`, `diffs/`, `history.json` — the iteration record.
 - `result.json` — `case_id` + `output_contract` fields + `status`, `deck`,
   `evidence_map`, `versions`, `render`, `uncertainty`, `exceptions`.
@@ -181,13 +246,22 @@ declares. When no contract is declared, use:
 ## Using the bundled tools
 
 - `scripts/deck_workspace.py` — versioning: `init`, `commit`, `diff`, `rollback`, `log`
-  (per-slide diff covers title/claim/bullets/notes/figures/evidence).
+  (per-slide diff covers title/claim/bullets/notes/figures/evidence; commit adds
+  advisory completeness warnings)
+- `scripts/check_edit.py --before <v1.json> --after <v2.json> -o edit_check.json`
+  (numbers/units preserved across the edit; losses named per slide)
+- `scripts/redraw_figure.py --data <csv> --chart bar|line --x <col> --y <col[,col]> --out <png>`
+  (re-render a figure from the source data in deck style)
 - `scripts/inspect_template.py <template.pptx> -o template_report.json`
 - `scripts/build_deck.py --outline <json> --template <template.pptx|blank> --output <deck.pptx> --work-dir <dir>`
-  (proportional figure insertion; also writes `deck.layout_map.json` and flags
-  notes that repeat bullets)
+  (PICTURE-placeholder fill or right-half fallback with body narrowing;
+  notes-echo check; also writes `deck.layout_map.json`)
+- `scripts/set_theme.py <deck.pptx> --major-font F --minor-font F --ea-font F -o theme_change.json`
 - `scripts/check_deck.py <deck.pptx> --template-report template_report.json --min-font-pt 14 -o deck_check.json`
+  (includes the picture/text overlap check)
 - `scripts/check_export.py --deck <deck.pptx> --pdf <deck.pdf> -o export_check.json`
-- Dependencies: `python-pptx` (`pip install python-pptx` if missing).
+- `scripts/diff_decks.py --before <old.pptx> --after <new.pptx> -o deck_diff.json`
+- Dependencies: `python-pptx` (`pip install python-pptx` if missing);
+  `matplotlib` for `redraw_figure.py`.
 
 See `examples/minimal_example.md` for a complete call and illustrative output.

@@ -28,18 +28,27 @@ writes `deck_outline_v2.json`, then:
 ```bash
 python3 scripts/deck_workspace.py -w deck_ws commit \
   --outline deck_outline_v2.json --message "compress s1, audience->reviewers"
+python3 scripts/check_edit.py --before deck_outline.json \
+  --after deck_outline_v2.json -o edit_check.json
 ```
 
 The commit returns a per-slide diff covering title/claim/bullets/notes/
-**figures**/evidence, e.g.:
+**figures**/evidence plus advisory completeness warnings. `check_edit.py`
+verifies numbers and units survived the edit — a dropped "0.92" is named per
+slide and fails the check.
 
-```json
-{"changed_slides": [
-  {"slide": "s1", "changes": [{"field": "bullets", "before": ["…","…","…"], "after": ["…","…"]}]},
-  {"slide": "s3", "changes": [{"field": "figures", "before": [], "after": [{"ref": "Fig. 3", "image": "figs/fig3.png", "mode": "cite"}]}]}]}
+## 4. Redraw figures from data (when `mode: redraw`)
+
+```bash
+python3 scripts/redraw_figure.py --data series.csv --chart bar \
+  --x group --y accuracy,baseline --title "Accuracy by group" \
+  --ylabel "score" --out /app/work/fig3.png --font "Calibri" --dpi 300
 ```
 
-## 4. Inspect template, build, verify
+A missing column or non-numeric value fails with a named error — fall back to
+`mode: cite` with the original image.
+
+## 5. Inspect template, build, verify
 
 ```bash
 python3 scripts/inspect_template.py template.pptx -o template_report.json
@@ -51,10 +60,13 @@ python3 scripts/check_export.py --deck /app/output/deck.pptx --pdf /app/output/d
   -o export_check.json
 ```
 
-The figure with an `image` path is inserted proportionally; a missing image
-becomes a labelled placeholder plus a recorded exception. `deck.summary.json`
-flags any notes that merely repeat bullets; `deck.layout_map.json` records the
-per-slide master/layout inheritance.
+A figure with an `image` path fills the layout's PICTURE placeholder when one
+exists (placeholder API), otherwise it is inserted proportionally into the
+right half while the body text narrows to the left — text and image never
+overlap. `deck.summary.json` flags notes that merely repeat bullets;
+`deck.layout_map.json` records the per-slide master/layout inheritance. To
+re-style the whole deck, use `set_theme.py` at the theme level; with a starting
+deck, `diff_decks.py` produces the original-vs-adapted record.
 
 ## 5. Iterate / roll back
 

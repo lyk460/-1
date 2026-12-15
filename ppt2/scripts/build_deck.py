@@ -24,7 +24,7 @@ from pathlib import Path
 from pptx import Presentation
 from pptx.util import Pt, Emu
 
-SCRIPT_VERSION = "2.0.0"
+SCRIPT_VERSION = "2.2.0"
 
 
 def _first_placeholder(slide, idx):
@@ -32,6 +32,42 @@ def _first_placeholder(slide, idx):
         if ph.placeholder_format.idx == idx:
             return ph
     return None
+
+
+def _ph_type(ph):
+    try:
+        return str(ph.placeholder_format.type).upper()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _picture_placeholder(slide):
+    """A PICTURE-type placeholder at any idx (it can never be the text body)."""
+    for ph in slide.placeholders:
+        if "PICTURE" in _ph_type(ph):
+            return ph
+    return None
+
+
+def _body_placeholder(slide):
+    """The text body placeholder: idx 1 unless idx 1 is a PICTURE placeholder
+    (e.g. the 'Picture with Caption' layout), in which case fall back to any
+    other text-capable placeholder."""
+    ph1 = _first_placeholder(slide, 1)
+    if ph1 is not None and "PICTURE" not in _ph_type(ph1):
+        return ph1
+    for ph in slide.placeholders:
+        try:
+            if ph.placeholder_format.idx == 0:
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        t = _ph_type(ph)
+        if "PICTURE" in t:
+            continue
+        if any(k in t for k in ("TEXT", "BODY", "OBJECT", "CONTENT")):
+            return ph
+    return ph1 if (ph1 is not None and "PICTURE" not in _ph_type(ph1)) else None
 
 
 def image_size(path):
@@ -90,19 +126,36 @@ def fit_box(img_w, img_h, box_w_emu, box_h_emu):
     return int(img_w * scale), int(img_h * scale)
 
 
+def _has_picture_placeholder(slide):
+    return _picture_placeholder(slide) is not None
+
+
 def insert_figure(slide, prs, image_path, exceptions, label):
-    """Insert a picture proportionally into the right half of the slide."""
+    """Insert a picture proportionally into the slide's picture area.
+
+    If the layout provides a PICTURE placeholder, fill it through the proper
+    placeholder API (python-pptx fits and crops it to the placeholder frame);
+    otherwise fit proportionally into the right-half content box.
+    """
     sw, sh = prs.slide_width, prs.slide_height
-    box_w = int(sw * 0.44)
-    box_h = int(sh * 0.62)
-    left = int(sw * 0.52)
-    top = int(sh * 0.22)
+    pic_ph = _picture_placeholder(slide)
     if not Path(image_path).exists():
+        left = pic_ph.left if pic_ph is not None else int(sw * 0.52)
+        top = pic_ph.top if pic_ph is not None else int(sh * 0.22)
+        box_w = pic_ph.width if pic_ph is not None else int(sw * 0.44)
+        box_h = pic_ph.height if pic_ph is not None else int(sh * 0.62)
         tb = slide.shapes.add_textbox(left, top, box_w, box_h)
         tb.text_frame.text = f"{label} — source image unavailable"
         exceptions.append({"slide_element": label,
                            "error": f"image file missing: {image_path}"})
         return False
+    if pic_ph is not None:
+        pic_ph.insert_picture(str(image_path))
+        return True
+    box_w = int(sw * 0.44)
+    box_h = int(sh * 0.62)
+    left = int(sw * 0.52)
+    top = int(sh * 0.22)
     img_w, img_h = image_size(image_path)
     w, h = fit_box(img_w, img_h, box_w, box_h)
     slide.shapes.add_picture(str(image_path),
@@ -135,6 +188,8 @@ def build(outline, template_path, output_path, work_dir="."):
                 score += 2
             elif "SUBTITLE" in tstr:
                 score -= 2
+            elif "PICTURE" in tstr:
+                score -= 1  # idx-1 picture placeholders cannot hold bullets
             lname = ly.name.lower()
             if "content" in lname or "object" in lname:
                 score += 1
@@ -188,9 +243,17 @@ def build(outline, template_path, output_path, work_dir="."):
             else:
                 bullets.append({"level": 1, "text": label})
         if bullets:
-            body = _first_placeholder(slide, 1)
+            body = _body_placeholder(slide)
             if body is not None:
                 set_bullets(body, bullets, min_font)
+                # narrow the body only when the picture occupies the fallback
+                # right-half box (i.e. no dedicated PICTURE placeholder was used)
+                if any(f.get("image") for f in figs) and not _has_picture_placeholder(slide):
+                    try:
+                        if body.width is None or body.width > int(prs.slide_width * 0.5):
+                            body.width = int(prs.slide_width * 0.46)
+                    except Exception:  # noqa: BLE001
+                        pass
                 filled.append({"idx": 1, "name": body.name, "content": "bullets"})
         notes = s.get("notes") or ""
         if notes:
