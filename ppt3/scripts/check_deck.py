@@ -24,7 +24,7 @@ from pathlib import Path
 from pptx import Presentation
 from pptx.util import Emu
 
-SCRIPT_VERSION = "2.0.0"
+SCRIPT_VERSION = "2.1.0"
 
 FIG_RE = re.compile(r"Fig\.?\s*(\d+)", re.IGNORECASE)
 
@@ -95,6 +95,7 @@ def check(path, template_report=None, min_font_pt=0):
     font_sizes = []
     figure_refs = []
     overflows = []
+    overlaps = []
     for i, s in enumerate(slides):
         layout_name = s.slide_layout.name if s.slide_layout is not None else "none"
         layout_usage[layout_name] = layout_usage.get(layout_name, 0) + 1
@@ -119,12 +120,27 @@ def check(path, template_report=None, min_font_pt=0):
         text = all_text(s)
         for m in FIG_RE.finditer(text):
             figure_refs.append(int(m.group(1)))
+        text_rects, pic_rects = [], []
         for sh in s.shapes:
             o = est_overflow(sh)
             if o is not None and not o["fits"]:
                 overflows.append({"slide": i + 1, "shape": sh.shape_id,
                                   "lines_needed": o["lines_needed"],
                                   "height_in": o["height_in"], "font_size_pt": o["font_size_pt"]})
+            try:
+                if sh.left is None or sh.width is None or sh.top is None or sh.height is None:
+                    continue
+                rect = (sh.left, sh.top, sh.left + sh.width, sh.top + sh.height)
+                if sh.shape_type == 13:
+                    pic_rects.append((sh.shape_id, rect))
+                elif sh.has_text_frame and sh.text_frame.text.strip():
+                    text_rects.append((sh.shape_id, rect))
+            except Exception:  # noqa: BLE001
+                continue
+        for pid, pr in pic_rects:
+            for tid, tr in text_rects:
+                if pr[0] < tr[2] and tr[0] < pr[2] and pr[1] < tr[3] and tr[1] < pr[3]:
+                    overlaps.append({"slide": i + 1, "picture": pid, "text_shape": tid})
 
     add("layouts_used", ">=1 template layout", len(layout_usage), len(layout_usage) > 0,
         json.dumps(layout_usage, ensure_ascii=False))
@@ -167,6 +183,9 @@ def check(path, template_report=None, min_font_pt=0):
 
     add("overflow_estimate", "0 flagged", len(overflows), len(overflows) == 0,
         "heuristic char-count estimate, not a rendered check")
+
+    add("no_picture_text_overlap", "0 overlaps", len(overlaps), len(overlaps) == 0,
+        "bounding-box intersection of pictures and non-empty text shapes")
 
     all_pass = all(c["pass"] for c in checks)
     return {"file": str(path), "script_version": SCRIPT_VERSION, "checks": checks,

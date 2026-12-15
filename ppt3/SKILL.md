@@ -50,6 +50,22 @@ layouts, fill it, and verify the whole deck as a batch.
   path, constraints (slide size, fonts, colors), and the `output_contract`.
 - The paper/research material and the template.
 
+## Delivery order and budget (read before starting)
+
+The runtime budget is limited (about 64 model requests / 900 s). Deliver in
+this order and stop adding steps when budget runs short:
+
+1. **Core deliverables first** — `deck.pptx`, `deck.summary.json`,
+   `deck.layout_map.json`, and `result.json`.
+2. **Then the preview** — export `deck.pdf` with the office renderer.
+3. **Evidence and checks last, advisory only** — `template_report.json`,
+   `theme_change.json`, `deck_diff.json`, `deck_check.json`, `export_check.json`.
+   A failed check is recorded in `result.json.exceptions`; it never blocks,
+   deletes, or rewrites a finished deliverable, and it never triggers a fix
+   loop. Fix something only when the fix is one command and budget remains.
+
+Never sacrifice a finished core deliverable for a green check.
+
 ## Workflow
 
 ### Phase 0 — Inventory
@@ -82,17 +98,34 @@ python3 scripts/build_deck.py --outline deck_outline.json \
 
 `build_deck.py` fills the title/body placeholders, leveled bullets, speaker
 notes — and **places figure images**: an outline figure with an `image` path is
-inserted proportionally into the slide's content area (never stretched or
-squashed; `mode: redraw|cite` is kept in the record). A missing image file
-becomes a labelled text placeholder plus a recorded exception, never a silent
-gap. It respects per-slide `layout` overrides and a `min_font_pt` floor, picks
-a real body layout (OBJECT/BODY placeholder, not a subtitle), then re-opens the
-file to verify slides and notes. It writes `deck.evidence_map.json`,
-`deck.summary.json` (with exceptions), and **`deck.layout_map.json`** — the
-per-slide master/layout/placeholder inheritance record that proves the
-template was actually applied.
+inserted proportionally into the slide's right half (never stretched or
+squashed; `mode: redraw|cite` is kept in the record), and the body placeholder
+is narrowed to the left half so text and image never overlap. A missing image
+file becomes a labelled text placeholder plus a recorded exception, never a
+silent gap. It respects per-slide `layout` overrides and a `min_font_pt` floor,
+picks a real body layout (OBJECT/BODY placeholder, not a subtitle), then
+re-opens the file to verify slides and notes. It writes
+`deck.evidence_map.json`, `deck.summary.json` (with exceptions), and
+**`deck.layout_map.json`** — the per-slide master/layout/placeholder
+inheritance record that proves the template was actually applied.
 
-### Phase 4 — Check batch consistency
+### Phase 4 — Deck-wide style via the master theme (when required)
+
+When the task asks to re-style the whole deck (e.g. change the font family),
+do it at the theme level so every inheriting placeholder follows — never edit
+text boxes one by one:
+
+```bash
+python3 scripts/set_theme.py /app/output/deck.pptx \
+  --major-font "Georgia" --minor-font "Calibri" --ea-font "Microsoft YaHei" \
+  -o theme_change.json
+```
+
+The before/after font names in `theme_change.json` are the change record.
+Verify with a re-run of `inspect_template.py` (theme_fonts should show the new
+fonts).
+
+### Phase 5 — Check batch consistency
 
 ```bash
 python3 scripts/check_deck.py /app/output/deck.pptx \
@@ -103,10 +136,10 @@ python3 scripts/check_deck.py /app/output/deck.pptx \
 It checks slide count, layout usage, title-geometry consistency per layout, the
 font set **against the template's theme fonts** (off-theme fonts = substitution
 risk), layouts actually coming from the template, the font-size floor, figure
-references, and a text-overflow estimate. Fix any failing check (re-layout,
-shorten, or rescale figures) and rebuild.
+references, a text-overflow estimate, and **picture/text overlap**. Fix a
+failing check only when the fix is one command and budget remains.
 
-### Phase 5 — Export and compare
+### Phase 6 — Export and compare
 Render `deck.pdf` (and PNG previews where required) with the office renderer,
 then verify the export matches the deck:
 
@@ -120,10 +153,26 @@ embedded, no pictures were lost, and no text page rendered blank. A failed
 check means the export dropped something — record it and, when the fix is cheap
 (font embedding, image re-export), redo the export.
 
-### Phase 6 — Deliver under `/app/output`
+### Phase 7 — Original-vs-adapted comparison (audit evidence)
+
+If the case provides a starting deck that you adapted, produce the before/after
+record:
+
+```bash
+python3 scripts/diff_decks.py --before /app/work/start.pptx \
+  --after /app/output/deck.pptx -o /app/output/deck_diff.json
+```
+
+It reports the slide-count delta and per-slide changes in layout, title, body
+text, notes, pictures, and placeholder geometry, plus the font inventory of
+both decks — the verifiable answer to "what did the adaptation change".
+
+### Phase 8 — Deliver under `/app/output`
 - `deck.pptx`, `deck.pdf`, `template_report.json`, `deck_check.json`,
   `export_check.json`.
 - `deck.evidence_map.json`, `deck.layout_map.json`, `deck.summary.json`.
+- `theme_change.json`, `deck_diff.json` (when style adaptation / a starting
+  deck was involved).
 - `result.json` — `case_id` + `output_contract` fields + `status`, `deck`,
   `template_report`, `deck_check`, `export_check`, `render`, `uncertainty`,
   `exceptions`.
@@ -164,9 +213,15 @@ declares. When no contract is declared, use:
 
 - `scripts/inspect_template.py <template.pptx> -o template_report.json`
 - `scripts/build_deck.py --outline <json> --template <template.pptx|blank> --output <deck.pptx> --work-dir <dir>`
-  (also writes `deck.layout_map.json` — the per-slide inheritance record)
+  (proportional figure insertion with body narrowing; also writes
+  `deck.layout_map.json` — the per-slide inheritance record)
+- `scripts/set_theme.py <deck.pptx> --major-font F --minor-font F --ea-font F -o theme_change.json`
+  (deck-wide font management via the master theme)
 - `scripts/check_deck.py <deck.pptx> --template-report template_report.json --min-font-pt 14 -o deck_check.json`
+  (includes the picture/text overlap check)
 - `scripts/check_export.py --deck <deck.pptx> --pdf <deck.pdf> -o export_check.json`
+- `scripts/diff_decks.py --before <old.pptx> --after <new.pptx> -o deck_diff.json`
+  (original-vs-adapted evidence record)
 - Dependency: `python-pptx` (`pip install python-pptx` if missing).
 
 See `examples/minimal_example.md` for a complete call and illustrative output.

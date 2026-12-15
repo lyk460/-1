@@ -24,7 +24,7 @@ from pathlib import Path
 from pptx import Presentation
 from pptx.util import Pt, Emu
 
-SCRIPT_VERSION = "2.0.0"
+SCRIPT_VERSION = "2.1.0"
 
 
 def _first_placeholder(slide, idx):
@@ -191,6 +191,14 @@ def build(outline, template_path, output_path, work_dir="."):
             body = _first_placeholder(slide, 1)
             if body is not None:
                 set_bullets(body, bullets, min_font)
+                # when a picture goes on the right half, narrow the body so
+                # text wraps on the left instead of overlapping the image
+                if any(f.get("image") for f in figs):
+                    try:
+                        if body.width is None or body.width > int(prs.slide_width * 0.5):
+                            body.width = int(prs.slide_width * 0.46)
+                    except Exception:  # noqa: BLE001
+                        pass
                 filled.append({"idx": 1, "name": body.name, "content": "bullets"})
         notes = s.get("notes") or ""
         if notes:
@@ -222,17 +230,26 @@ def build(outline, template_path, output_path, work_dir="."):
     chk = Presentation(output_path)
     n_slides = len(chk.slides._sldIdLst)
     notes_count = 0
-    for sl in chk.slides:
+    notes_echo = []
+    for idx_s, (sl, s) in enumerate(zip(chk.slides, slides)):
         if sl.has_notes_slide and sl.notes_slide.notes_text_frame.text.strip():
             notes_count += 1
+            notes_txt = sl.notes_slide.notes_text_frame.text.strip()
+            bullet_txt = " ".join(
+                (b if isinstance(b, str) else b.get("text", "")) for b in (s.get("bullets") or []))
+            # speaker notes must not just repeat the slide text
+            if bullet_txt and notes_txt.strip(" .") == bullet_txt.strip(" ."):
+                notes_echo.append(s.get("id", f"slide{idx_s+1}"))
     summary = {"case_id": outline.get("case_id", ""), "script_version": SCRIPT_VERSION,
                "slide_count_declared": len(slides), "slide_count_actual": n_slides,
                "slides_with_notes": notes_count,
                "slides_with_evidence": sum(1 for s in slides if s.get("evidence")),
                "pictures_inserted": sum(m["pictures"] for m in layout_map),
+               "notes_echoing_bullets": notes_echo,
                "checks": {
                    "slide_count_matches": n_slides == len(slides),
                    "notes_present": notes_count == len([s for s in slides if s.get("notes")]),
+                   "notes_distinct_from_bullets": not notes_echo,
                    "editable": True,
                },
                "exceptions": exceptions}

@@ -42,9 +42,19 @@ python3 scripts/check_deck.py /app/output/deck.pptx \
 
 Checks slide count, layout usage, per-layout title geometry, fonts vs theme
 fonts, layouts from the template, font-size floor, figure refs, overflow
-estimate.
+estimate, and picture/text overlap.
 
-## 4. Export and verify the export
+## 4. Deck-wide style via the theme (when required)
+
+```bash
+python3 scripts/set_theme.py /app/output/deck.pptx \
+  --major-font "Georgia" --minor-font "Calibri" -o theme_change.json
+```
+
+The before/after font names are the change record; re-running
+`inspect_template.py` confirms the new theme fonts.
+
+## 5. Export and verify the export
 
 ```bash
 python3 scripts/check_export.py --deck /app/output/deck.pptx --pdf /app/output/deck.pdf \
@@ -67,8 +77,20 @@ Illustrative output:
 A 4-page or Type-3-font PDF fails these same checks (page count, font
 embedding, image loss are named individually).
 
-## 5. Deliver
+## 6. Original-vs-adapted comparison (when a starting deck was provided)
+
+```bash
+python3 scripts/diff_decks.py --before /app/work/start.pptx \
+  --after /app/output/deck.pptx -o deck_diff.json
+```
+
+Reports the slide-count delta and per-slide changes in layout, title, body
+text, notes, pictures, and placeholder geometry, plus each deck's font
+inventory.
+
+## 7. Deliver
 
 `deck.pptx`, `deck.pdf`, `template_report.json`, `deck_check.json`,
-`export_check.json`, `deck.evidence_map.json`, `deck.layout_map.json`,
-`deck.summary.json`, `result.json`.
+`export_check.json`, `theme_change.json` (when re-styled), `deck_diff.json`
+(when a starting deck was adapted), `deck.evidence_map.json`,
+`deck.layout_map.json`, `deck.summary.json`, `result.json`.
