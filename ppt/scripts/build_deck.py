@@ -24,7 +24,7 @@ from pathlib import Path
 from pptx import Presentation
 from pptx.util import Pt, Emu
 
-SCRIPT_VERSION = "2.0.0"
+SCRIPT_VERSION = "2.1.0"
 
 
 def _first_placeholder(slide, idx):
@@ -191,6 +191,14 @@ def build(outline, template_path, output_path, work_dir="."):
             body = _first_placeholder(slide, 1)
             if body is not None:
                 set_bullets(body, bullets, min_font)
+                # when a picture goes on the right half, narrow the body so
+                # text wraps on the left instead of overlapping the image
+                if any(f.get("image") for f in figs):
+                    try:
+                        if body.width is None or body.width > int(prs.slide_width * 0.5):
+                            body.width = int(prs.slide_width * 0.46)
+                    except Exception:  # noqa: BLE001
+                        pass
                 filled.append({"idx": 1, "name": body.name, "content": "bullets"})
         notes = s.get("notes") or ""
         if notes:

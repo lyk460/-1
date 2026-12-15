@@ -50,6 +50,23 @@ not design figures, and does not polish prose.
   template path, audience/time/slide-count constraints, and the `output_contract`.
 - The paper (PDF) and the template (PPTX).
 
+## Delivery order and budget (read before starting)
+
+The runtime budget is limited (about 64 model requests / 900 s). Deliver in
+this order and stop adding steps when budget runs short:
+
+1. **Core deliverables first** — `deck.pptx`, `deck.evidence_map.json`,
+   `deck.summary.json`, and `result.json`. These alone constitute a valid,
+   honest deliverable.
+2. **Then the preview** — export `deck.pdf` with the office renderer.
+3. **Checks last, advisory only** — `template_report.json`, `deck_check.json`,
+   `export_check.json`. A failed check is recorded in `result.json.exceptions`;
+   it never blocks, deletes, or rewrites a finished deliverable, and it never
+   triggers a fix loop. Fix something only when the fix is one command and
+   budget remains.
+
+Never sacrifice a finished core deliverable for a green check.
+
 ## Workflow
 
 ### Phase 0 — Inventory
@@ -99,8 +116,8 @@ emphasize, and one backup fact for Q&A. Never paste the bullet text — the
 builder flags any slide where notes equal bullets.
 
 ### Phase 6 — Render and check
-Export a PDF preview with the office renderer, then verify both the deck and
-the export:
+Export a PDF preview with the office renderer, then verify deck and export —
+both checks are advisory (see "Delivery order and budget"):
 
 ```bash
 python3 scripts/check_deck.py /app/output/deck.pptx \
@@ -112,7 +129,8 @@ python3 scripts/check_export.py --deck /app/output/deck.pptx \
 `check_deck.py`: no text overflow (estimate), fonts on the template theme,
 layouts from the template, font-size floor, page count. `check_export.py`:
 PDF pages = slides, aspect unchanged, fonts embedded, no pictures lost, no
-blank text page. Re-run build_deck after any fix; keep a change record.
+blank text page. Record failures in `result.json.exceptions`; re-run build_deck
+only for a one-command fix with budget to spare.
 
 ### Phase 7 — Deliver under `/app/output`
 - `deck.pptx` — the editable deck.
