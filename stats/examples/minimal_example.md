@@ -47,6 +47,7 @@ C,5
 
 ```bash
 python3 scripts/analyze.py --plan analysis_plan.json --work-dir /app/work --out /app/output
+python3 scripts/verify_stats.py --out-dir /app/output -o /app/output/verify_stats.json
 ```
 
 ## 5. Illustrative output (excerpt)
@@ -55,10 +56,18 @@ python3 scripts/analyze.py --plan analysis_plan.json --work-dir /app/work --out 
 - Descriptive per group: n, mean, SD, median, quartiles.
 - Assumptions: Shapiro–Wilk per group; Levene for equal variance.
 - Inference: groups normal + equal variance → one-way ANOVA; F, p; Tukey HSD
-  post-hoc pairwise differences with 95% CI.
+  post-hoc pairwise differences with 95% CI. When several numeric variables are
+  tested against the same groups, each test also carries a Holm-adjusted
+  `p_holm` with `family_size` and `significant_after_holm`.
 - Effect size: η² with its label.
 - Interpretation: whether the group effect is statistically significant, the
   estimated pairwise differences and their CIs, and remaining uncertainty.
 
-`result.json` carries `case_id`, `data_quality`, `analyses`, `provenance`,
-`uncertainty`, `exceptions`; `report.md` is the human-readable version.
+`result.json` carries `case_id`, `status`, `data_quality`, `analyses`,
+`provenance`, `uncertainty`, `exceptions`; `report.md` is the human-readable
+version with every number back-filled (per-group n/mean/SD, test statistic,
+p and Holm-adjusted p, effect size with CI). `verify_stats.py` re-opens the
+outputs and confirms p-values in range, CIs bracketing their estimates, and
+the report carrying the analysis numbers. If the data file is unreadable the
+run still writes `result.json` with `status: failed`; if a grouping column is
+continuous, the run refuses to use it and explains why (`status: partial`).

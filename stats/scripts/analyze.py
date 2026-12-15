@@ -24,12 +24,31 @@ import hashlib
 import json
 import math
 import sqlite3
+import sys
 from pathlib import Path
 
 import numpy as np
 from scipy import stats
 
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "2.0.0"
+
+try:  # Windows consoles default to GBK; never crash on CJK output
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:  # noqa: BLE001
+    pass
+
+
+def holm_adjust(p_values):
+    """Holm-Bonferroni adjusted p-values for a family of tests (same order)."""
+    m = len(p_values)
+    order = sorted(range(m), key=lambda i: p_values[i])
+    adj = [0.0] * m
+    running = 0.0
+    for rank, i in enumerate(order):
+        val = min(1.0, (m - rank) * p_values[i])
+        running = max(running, val)
+        adj[i] = running
+    return adj
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -465,6 +484,67 @@ def build_plan_columns(plan, cols, rows):
     return ca, numeric_cols
 
 
+def _num(x, nd=4):
+    if x is None:
+        return "n/a"
+    if isinstance(x, float):
+        return str(round(x, nd))
+    return str(x)
+
+
+def _render_analysis_md(a, alpha):
+    """One analysis block for report.md with numbers back-filled."""
+    md = []
+    if "variable" in a and "group" in a:
+        md += [f"## {a['variable']} by {a['group']}", ""]
+        for g in a.get("groups", []):
+            d = (a.get("per_group") or {}).get(g) or {}
+            md += [f"- {g}: n={d.get('n')}, mean={_num(d.get('mean'))}, sd={_num(d.get('sd'))}, "
+                   f"median={_num(d.get('median'))} [{_num(d.get('min'))}, {_num(d.get('max'))}]"]
+        t = a.get("test") or {}
+        line = f"- test: {t.get('method', 'n/a')} (statistic={_num(t.get('statistic'))}, {fmt_p(t.get('p'))})"
+        if t.get("p_holm") is not None:
+            line += f"; Holm-adjusted p={_num(t['p_holm'])} (family of {t.get('family_size')})"
+        md += [line, f"- why: {t.get('why', '')}"]
+        es = a.get("effect_size") or {}
+        if "d" in es and es["d"] is not None:
+            md += [f"- effect size: Cohen's d={_num(es['d'])} ({es.get('label', '')}) "
+                   f"95% CI [{_num(es.get('ci_lo'))}, {_num(es.get('ci_hi'))}]"]
+        elif es.get("eta_squared") is not None:
+            md += [f"- effect size: eta-squared={_num(es['eta_squared'])}"]
+        elif es.get("epsilon_squared") is not None:
+            md += [f"- effect size: epsilon-squared={_num(es['epsilon_squared'])}"]
+        ph = a.get("posthoc") or {}
+        if ph.get("pairs"):
+            sig = [pp for pp in ph["pairs"]
+                   if (pp.get("p_adj", pp.get("p")) is not None
+                       and float(pp.get("p_adj", pp.get("p", 1))) < alpha)]
+            md += [f"- post-hoc ({ph.get('method')}): {len(sig)} significant pair(s)"]
+        md += [f"- interpretation: {a.get('interpretation', '')}", ""]
+    elif "target" in a and "predictors" in a:
+        md += [f"## {a['target']} (regression)", ""]
+        for c in a.get("correlations", []):
+            md += [f"- {c['predictor']}: Pearson r={_num(c['pearson_r'])} "
+                   f"(95% CI [{_num(c['ci_lo'])}, {_num(c['ci_hi'])}]), {fmt_p(c['p'])}"]
+        for r in a.get("regressions", []):
+            md += [f"- {r['predictor']}: slope={_num(r['slope'])} "
+                   f"(95% CI [{_num(r['slope_ci_lo'])}, {_num(r['slope_ci_hi'])}]), "
+                   f"R2={_num(r['r_squared'])}, {fmt_p(r['p'])}"]
+        md += [f"- interpretation: {a.get('interpretation', '')}", ""]
+    else:
+        md += ["## Descriptive statistics", ""]
+        for col, d in (a.get("descriptive") or {}).items():
+            md += [f"- {col}: n={d.get('n')}, mean={_num(d.get('mean'))}, "
+                   f"sd={_num(d.get('sd'))}, median={_num(d.get('median'))}, "
+                   f"[{_num(d.get('min'))}, {_num(d.get('max'))}]"]
+        if a.get("correlations"):
+            md += ["", "Top pairwise correlations:"]
+            for c in sorted(a["correlations"], key=lambda x: -abs(x["pearson_r"]))[:5]:
+                md += [f"- {c['a']} x {c['b']}: r={_num(c['pearson_r'])}, {fmt_p(c['p'])}"]
+        md += [f"- interpretation: {a.get('interpretation', '')}", ""]
+    return md
+
+
 def main():
     ap = argparse.ArgumentParser(description="Statistical analysis engine")
     ap.add_argument("--plan", required=True)
@@ -472,10 +552,27 @@ def main():
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
-    plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
-    work_dir = Path(args.work_dir)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        _run(args, out_dir)
+    except Exception as e:  # noqa: BLE001 — result.json must exist even on failure
+        case_id = ""
+        try:
+            case_id = json.loads(Path(args.plan).read_text(encoding="utf-8")).get("case_id", "")
+        except Exception:  # noqa: BLE001
+            pass
+        result = {"case_id": case_id, "status": "failed",
+                  "exceptions": [f"{type(e).__name__}: {e}"], "uncertainty": []}
+        (out_dir / "result.json").write_text(
+            json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        sys.exit(1)
+
+
+def _run(args, out_dir: Path):
+    plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+    work_dir = Path(args.work_dir)
 
     data_cfg = plan.get("data") or {}
     cols, rows, table = load_data(data_cfg, work_dir)
@@ -509,24 +606,53 @@ def main():
     dq["n_rows_after_dedup"] = len(rows)
 
     analyses = []
+    exceptions = []
     group_col = plan.get("group_col")
     target_col = plan.get("target_col")
     predictors = list(plan.get("predictors") or [])
 
+    # guard: a continuous column must not be used as the grouping factor
+    group_col_blocked = None
     if group_col and group_col in cols:
-        for nc in numeric_cols:
-            if nc == group_col:
-                continue
-            a = group_analysis(cols, rows, group_col, nc, alpha)
-            a["interpretation"] = interpret_group(a, alpha)
-            analyses.append(a)
+        gi = cols.index(group_col)
+        vals = [str(r[gi]).strip() for r in rows]
+        distinct = set(vals)
+        numeric_like = sum(1 for v in distinct if try_float(v) is not None)
+        if len(distinct) > 20 and numeric_like >= 0.9 * len(distinct):
+            group_col_blocked = (f"group_col '{group_col}' has {len(distinct)} distinct "
+                                 f"numeric values; it looks continuous, not categorical. "
+                                 f"Confirm the grouping variable with the data dictionary.")
+            exceptions.append(group_col_blocked)
+
+    if group_col and group_col in cols and not group_col_blocked:
+        test_cols = [nc for nc in numeric_cols if nc != group_col]
+        for nc in test_cols:
+            try:
+                a = group_analysis(cols, rows, group_col, nc, alpha)
+                a["interpretation"] = interpret_group(a, alpha)
+                analyses.append(a)
+            except Exception as e:  # noqa: BLE001 — one failed variable must not kill the run
+                exceptions.append(f"{nc}: {type(e).__name__}: {e}")
+        # family-wise Holm correction across the variables tested on the same groups
+        ps = [(i, a["test"]["p"]) for i, a in enumerate(analyses)
+              if isinstance((a.get("test") or {}).get("p"), float)]
+        if len(ps) > 1:
+            adj = holm_adjust([p for _, p in ps])
+            for (i, raw), ph in zip(ps, adj):
+                analyses[i]["test"]["p_raw"] = round(raw, 6)
+                analyses[i]["test"]["p_holm"] = round(ph, 6)
+                analyses[i]["test"]["family_size"] = len(ps)
+                analyses[i]["test"]["significant_after_holm"] = ph < alpha
     elif target_col and target_col in cols:
         if not predictors:
             predictors = [c for c in numeric_cols if c != target_col]
-        a = regression_analysis(cols, rows, target_col, predictors, alpha)
-        a["interpretation"] = interpret_regression(a, alpha)
-        analyses.append(a)
-    else:
+        try:
+            a = regression_analysis(cols, rows, target_col, predictors, alpha)
+            a["interpretation"] = interpret_regression(a, alpha)
+            analyses.append(a)
+        except Exception as e:  # noqa: BLE001
+            exceptions.append(f"regression: {type(e).__name__}: {e}")
+    elif not group_col_blocked:
         # descriptive + correlation matrix
         desc = {c: describe([try_float(v) for v in ca[c]], c) for c in numeric_cols}
         corr_matrix = []
@@ -550,31 +676,42 @@ def main():
 
     # provenance
     prov = {"script_version": SCRIPT_VERSION, "plan": args.plan,
+            "command": " ".join(sys.argv), "python": sys.version.split()[0],
             "data": {"path": data_cfg.get("path"), "table": table,
                      "sha256": sha256_file(work_dir / data_cfg["path"]) if data_cfg.get("path") else None},
             "alpha": alpha}
 
+    status = "partial" if exceptions else "success"
     result = {
         "case_id": plan.get("case_id", ""),
-        "status": "success",
+        "status": status,
         "data_quality": dq,
         "analyses": analyses,
         "provenance": prov,
-        "uncertainty": [],
-        "exceptions": [],
+        "uncertainty": exceptions,
+        "exceptions": exceptions,
     }
 
     (out_dir / "analysis.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     (out_dir / "provenance.json").write_text(json.dumps(prov, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # report.md
+    # report.md (numbers back-filled from the analysis itself)
     md = [f"# Statistical Analysis Report", "",
-          f"- case_id: {result['case_id']}", f"- rows: {dq['n_rows']}",
-          f"- duplicates: {dq['n_duplicates']}", ""]
+          f"- case_id: {result['case_id']}",
+          f"- status: {status}",
+          f"- rows: {dq['n_rows']} (duplicates removed: {dq['n_duplicates']}; analyzed: {dq['n_rows_after_dedup']})",
+          f"- alpha: {alpha}", ""]
+    if exceptions:
+        md += ["## Warnings", ""]
+        md += [f"- {e}" for e in exceptions]
+        md += [""]
     for a in analyses:
-        md += [f"## {a.get('variable', a.get('target', 'descriptive'))}",
-               f"interpretation: {a.get('interpretation','')}", ""]
+        try:
+            md += _render_analysis_md(a, alpha)
+        except Exception:  # noqa: BLE001
+            md += [f"## {a.get('variable', a.get('target', 'analysis'))}",
+                   f"- interpretation: {a.get('interpretation', '')}", ""]
     (out_dir / "report.md").write_text("\n".join(md), encoding="utf-8")
 
     # optional plots
@@ -584,7 +721,7 @@ def main():
         import matplotlib.pyplot as plt
         plots_dir = out_dir / "plots"
         plots_dir.mkdir(exist_ok=True)
-        if group_col and group_col in cols and numeric_cols:
+        if group_col and group_col in cols and numeric_cols and not group_col_blocked:
             nc = [c for c in numeric_cols if c != group_col][:4]
             for c in nc:
                 plt.figure()

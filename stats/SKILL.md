@@ -109,7 +109,14 @@ Record the results; they drive the test choice in Phase 5.
 - **One numeric target vs numeric predictors** (regression): simple linear
   regression per predictor — slope, intercept, R², p, 95% CI for the slope.
 
-Apply multiple-comparison correction to post-hoc p-values.
+Apply multiple-comparison correction at two levels: post-hoc pairs (Tukey /
+Dunn-Bonferroni) AND the family of variables tested against the same groups
+(Holm-Bonferroni: each test carries `p_raw`, `p_holm`, `family_size`,
+`significant_after_holm`). Do not "shop" for significance by switching methods.
+
+A grouping column that looks continuous (> 20 distinct numeric values) is NOT
+used as a factor: the run reports it in `exceptions` with `status: partial`
+and asks for the correct grouping variable instead of computing garbage groups.
 
 ### Phase 6 — Effect sizes and confidence intervals
 
@@ -131,12 +138,28 @@ practical importance. Flag assumptions that failed and what that implies.
 
 - `result.json` — all fields from the case's `output_contract` (if present), plus
   `case_id`, `status`, `data_quality`, `analyses`, `provenance`, `uncertainty`,
-  `exceptions`.
-- `report.md` — human-readable report.
+  `exceptions`. `status` is `partial` when any variable failed or the grouping
+  column was rejected (named in `exceptions`), `failed` when nothing ran —
+  `result.json` is written in every case.
+- `report.md` — human-readable report with the numbers back-filled: per-group
+  n/mean/SD/median/range, test statistic and p (plus Holm-adjusted p for a
+  multi-variable family), effect size with CI, post-hoc counts, regression
+  r/slope/R²/CI.
 - `analysis.json` — machine-readable full analysis.
-- `provenance.json` — input hashes, script version, α, run command.
+- `provenance.json` — input hashes, script version, α, command, Python version.
 - `plots/` — boxplots (group comparisons) or scatter plots (regression), when
   matplotlib is available.
+
+### Phase 9 — Verify consistency (advisory)
+
+```bash
+python3 scripts/verify_stats.py --out-dir /app/output -o /app/output/verify_stats.json
+```
+
+Re-opens the outputs and checks: p-values in [0,1], every CI brackets its
+estimate, R² in [0,1], group n sums to n_total, Holm p ≥ raw p, and the report
+actually carries the analysis numbers. A failed check is evidence — fix the
+report, never the data.
 
 ## Output contract
 
@@ -161,6 +184,13 @@ declares. When the case declares no contract, use:
   is undefined.
 - **Assumptions fail** → use the non-parametric alternative; say so.
 - **High missingness** → report the proportion; do not impute silently.
+- **Grouping column looks continuous** (>20 distinct numeric values) → refuse to
+  use it as a factor, name it in `exceptions`, deliver `status: partial`, and
+  ask for the correct grouping variable.
+- **One variable's test fails** → record the named exception; the other
+  variables still complete; `status: partial`.
+- **Data file unreadable / plan broken** → `result.json` is still written with
+  `status: failed` and the named error.
 - **Unknown units / ambiguous field type** → ask or mark, never guess.
 - **Database connection failure / missing table** → record the error; continue
   with readable inputs.
@@ -169,12 +199,14 @@ declares. When the case declares no contract, use:
 
 See `examples/minimal_example.md`.
 
-## Using the bundled script
+## Using the bundled scripts
 
 `scripts/analyze.py` runs the whole pipeline deterministically from a machine-
 readable `analysis_plan.json` (data source, group/target/predictors, α, dedup).
+`scripts/verify_stats.py` audits the outputs' internal consistency (advisory).
 The agent reads the case and dictionary, writes the plan, then runs:
 
 ```bash
 python3 scripts/analyze.py --plan analysis_plan.json --work-dir /app/work --out /app/output
+python3 scripts/verify_stats.py --out-dir /app/output -o /app/output/verify_stats.json
 ```
