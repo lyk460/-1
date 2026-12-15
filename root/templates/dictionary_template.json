@@ -1,0 +1,25 @@
+{
+  "case_id": "REPLACE_WITH_CASE_ID",
+  "tables": [
+    {
+      "table": "table1",
+      "source": "raw/table1.csv",
+      "primary_key": ["sample_id"],
+      "fields": [
+        {
+          "name": "concentration",
+          "semantics": "dissolved concentration of analyte X (state what it means)",
+          "dtype": "float",
+          "unit": "mg/L",
+          "missing_sentinels": ["", "-999", "NA"],
+          "not_detected_sentinels": ["nd", "not detected"],
+          "below_detection_sentinels": ["<LOD", "<0.01"],
+          "true_zero_forms": ["0", "0.0"],
+          "qc_range": [0.0, 150.0],
+          "precision": 3,
+          "notes": "how this field was measured / any QC rule"
+        }
+      ]
+    }
+  ]
+}
