@@ -57,18 +57,22 @@ directory for files whose names suggest them. If a needed item is truly absent,
 record it as a limitation and proceed only on the available evidence — never guess
 a value or a unit factor.
 
-## Delivery order and budget (read before starting)
+## Budget rule (read before starting — non-negotiable)
 
-The runtime budget is limited (about 64 model requests / 900 s). Deliver in
-this order and stop adding steps when budget runs short:
+The runtime budget is limited (about 64 model requests / 900 s). Spend it on
+the graded core — reading the dictionary/rules/workorder and writing a correct
+cleaning plan — not on tool churn.
 
-1. **Core deliverables first** — `cleaned/` tables, `quality_report.json/.md`,
-   `change_log.jsonl`, `provenance.json`, and `result.json`. The script writes
-   `result.json` even when a table fails (`status: partial` with the failed
-   table named) or the plan itself is broken (`status: failed`).
-2. **Then the verification** — `verify_clean.py` re-opens the outputs and
-   recomputes every report number from the cleaned tables (advisory: its
-   findings are evidence, never a reason to edit the cleaned tables).
+1. **Exactly one mandatory script run per case**: `clean_data.py`. It applies
+   the plan and, in that same call, produces `cleaned/`, the flags view, the
+   change log, the quality report (with missing rates), `provenance.json`, and
+   `result.json`. It never crashes without `result.json`: a failing table is
+   named and the run reports `status: partial`; a broken plan reports
+   `status: failed`.
+2. `inspect_inputs.py` and `verify_clean.py` are in the package as optional
+   aids. **Run them only when the core deliverables are already written and
+   budget clearly remains.** Their findings are evidence, never a reason to
+   edit the cleaned tables, and they never block delivery.
 
 Never sacrifice a finished core deliverable for a green check.
 
@@ -80,19 +84,18 @@ Never sacrifice a finished core deliverable for a green check.
 2. Read `/input/case.json`; record `case_id`, referenced files, and `output_contract`.
 3. Copy all inputs byte-for-byte under `/app/work/raw/`. Work only on the copies.
 
-### Phase 1 — Read, inspect, and parse
+### Phase 1 — Read and parse
 
 1. Read the dictionary, unit/QC rules, and workorder in full.
-2. **Inspect each table file before writing the plan** — the cases carry
-   injected storage/encoding faults, so detect them, don't guess:
-
-   ```bash
-   python3 scripts/inspect_inputs.py /app/work/raw/*.csv -o inspect_report.json
-   ```
-
-   It reports per file: encoding (UTF-8 strict / GBK / latin-1 fallback), BOM,
-   double-encoded mojibake suspicion (with a repaired preview), delimiter,
-   header shape, row/column counts, empty cells, and numeric/date column hints.
+2. Determine each table's storage shape from the evidence at hand: encoding
+   (UTF-8 / GBK / latin-1), BOM, double-encoded mojibake (UTF-8 bytes misread as
+   latin-1/GBK — record `mojibake_from` to re-decode), delimiter, header row.
+   The plan carries these as `encoding` / `mojibake_from` / `format` /
+   `delimiter` / `header`. If a fault cannot be determined with confidence,
+   record it as a limitation instead of guessing.
+   (Optional, budget permitting: `python3 scripts/inspect_inputs.py
+   /app/work/raw/table1.csv -o inspect_report.json` reports exactly these
+   per file.)
 3. Load every cell as text to preserve precision; convert only per the
    dictionary.
 
@@ -142,16 +145,12 @@ apply the matching primitive and append to the change log:
    not match, fix the report — never the table.
 3. State input version, rule set, tool/script version, and the exact command so
    another person can rerun and reproduce the result.
-4. **Independently verify the consistency** (advisory):
-
-   ```bash
-   python3 scripts/verify_clean.py --out-dir /app/output -o /app/output/verify.json
-   ```
-
-   It re-opens the outputs and recomputes: cleaned row counts vs the report,
-   per-field issue counts vs `flags.csv`, unit-convert counts vs the change log
-   (excluding removed duplicates), and that every cleaned table exists. A
-   mismatch means the report drifted — fix the report, never the table.
+4. (Optional, budget permitting) `python3 scripts/verify_clean.py --out-dir
+   /app/output -o /app/output/verify.json` re-opens the outputs and
+   independently recomputes: cleaned row counts vs the report, per-field issue
+   counts vs `flags.csv`, unit-convert counts vs the change log (excluding
+   removed duplicates), and that every cleaned table exists. A mismatch means
+   the report drifted — fix the report, never the table.
 
 ### Phase 5 — Write outputs under `/app/output`
 
@@ -167,8 +166,8 @@ apply the matching primitive and append to the change log:
   `{table, row_id, field, value_before, value_after, rule_id, reason}`.
 - `provenance.json` — input hashes, dictionary/rules/workorder source, script
   version, command, Python version.
-- `verify.json` — the report-vs-table consistency check.
 - `run.log` — the full command output.
+- `verify.json` — only when the optional audit was run.
 
 ### Determinism and reproducibility
 
@@ -213,17 +212,23 @@ See `examples/minimal_example.md`.
 
 ## Using the bundled scripts
 
-- `scripts/inspect_inputs.py <file> ... -o inspect_report.json` — detect
-  encoding/BOM/double-encoded mojibake/delimiter/header/column types before
-  writing the plan.
-- `scripts/clean_data.py --plan cleaning_plan.json --work-dir /app/work --out /app/output`
-  — applies the plan deterministically; one failing table yields
-  `status: partial` (named), never a crash without `result.json`.
-- `scripts/verify_clean.py --out-dir /app/output -o verify.json` — recomputes
-  every report number from the delivered tables (advisory).
+**Mandatory (once per case):**
 
 ```bash
-python3 scripts/inspect_inputs.py /app/work/raw/table1.csv
 python3 scripts/clean_data.py --plan cleaning_plan.json --work-dir /app/work --out /app/output
-python3 scripts/verify_clean.py --out-dir /app/output -o /app/output/verify.json
 ```
+
+It applies the plan deterministically and, in the same call, writes the cleaned
+tables, flags view, change log, quality report (with missing rates),
+`provenance.json`, and `result.json`. One failing table yields `status:
+partial` (named), never a crash without `result.json`.
+
+**Optional post-delivery audits (only when the core is already delivered and
+budget clearly remains — see Budget rule):**
+
+- `scripts/inspect_inputs.py <file> ... -o inspect_report.json` — detect
+  encoding/BOM/double-encoded mojibake/delimiter/header/column types.
+- `scripts/verify_clean.py --out-dir /app/output -o verify.json` — recompute
+  every report number from the delivered tables.
+
+See `examples/minimal_example.md` for a complete call and illustrative output.

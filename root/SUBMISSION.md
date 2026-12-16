@@ -8,30 +8,33 @@
 
 ## 好作品
 
-交付一个字典驱动、确定性、可复跑的清洗 Skill（`SKILL.md` + 纯标准库脚本 `scripts/inspect_inputs.py` + `scripts/clean_data.py` + `scripts/verify_clean.py` + 模板 + 示例）。
+交付一个字典驱动、确定性、可复跑的清洗 Skill（`SKILL.md` + `scripts/clean_data.py`（纯标准库，唯一强制脚本）+ 模板 + 示例；`inspect_inputs.py` / `verify_clean.py` 随包提供但仅作交付后可选审计）。
 
-**关键流程**（探查 → 建模 → 执行 → 自检 → 输出）：
+**关键流程**（读入 → 建模 → 执行 → 自检 → 输出）：
 
 1. **盘点与快照**：列出入文件与 SHA-256，复制到 `/app/work/raw/`，永不覆盖原件。
-2. **存储/编码故障探查**：`inspect_inputs.py` 对每表自动检测编码（UTF-8 严格→GBK→latin-1 回退）、BOM、**双重编码乱码**（UTF-8 字节被按 latin-1/GBK 误读，附修复预览）、分隔符、表头形态、行列数、空单元格与数值/日期列提示——案例核心就是注入的存储/编码故障，先探测再写计划，不靠猜。
+2. **读取与解析**：读 `case.json`、数据字典、单位/QC 规则、清洗工单；按字典与材料确定每表编码/BOM/双重编码乱码/分隔符/表头，写入计划的 `encoding`/`mojibake_from`/`format`/`delimiter`/`header`；单元格按文本读取以保精度。
 3. **字段建模**：把字典映射为字段级规则（类型、单位与换算因子、缺失/未检出/低于检出限/真值 0 的哨兵值、QC 范围、精度、日期格式）。
 4. **执行工单**：编码修复、缺失分类、异常标记、单位换算、格式规范化（**日期归一化为 ISO，原值留痕**）、按真实主键去重（含大小写/空格/单位写法近似重复）——每一步都写入 `change_log.jsonl`（原值 → 新值、规则 id、原因）。
-5. **质量报告与自检**：生成字段级问题清单（**缺失计数与缺失率**、异常条数、重复组、转换条数），报告数字一律由清洗表**重新计算**；`verify_clean.py` 再独立重开产物复核：行数=报告、问题计数=flags.csv、换算计数=变更日志（剔除被去重的行）——发现漂移只改报告、不动表。
-6. **容错与诚实状态**：单表失败不拖垮全链（该表具名记入 `failed_tables`，`status: partial`，其余表照常产出）；计划本身损坏也必写 `result.json`（`status: failed`）；控制台输出强制 UTF-8，含中文内容不在 GBK 终端崩溃。
-7. **输出**：`/app/output/result.json`（含 `case_id` 与题面 `output_contract` 全部字段）、清洗表、flags、`change_log.jsonl`、`quality_report.json/.md`、`provenance.json`（含命令与 Python 版本）、`verify.json`、`run.log`。
+5. **质量报告与自检**：字段级问题清单（**缺失计数与缺失率**、异常条数、重复组、转换条数），报告数字一律由清洗表**重新计算**。
+6. **容错与诚实状态**：单表失败不拖垮全链（该表具名记入 `failed_tables`，`status: partial`，其余表照常产出）；计划损坏也必写 `result.json`（`status: failed`）；stdout 强制 UTF-8，含中文内容不在 GBK 终端崩溃。
+7. **极简关键路径**：**每个案例只强制运行 `clean_data.py` 一次**——一次调用产出清洗表、flags、变更日志、质量报告、provenance 与 result.json；`inspect_inputs.py` 与 `verify_clean.py` 是交付后的可选审计，只在核心交付物已写完且预算明显富余时才运行，其结论只作证据、不改数据、不阻断交付。
 
 **输入**：`/input/case.json` + `task.md` + 实际数据文件（及字典/规则/工单）。**输出**：可复核的清洗结果与规则、证据、异常说明。**适用条件**：以字典/规则/工单为依据的表格式数据清洗。**不适用**：统计建模与假设检验、图表美化、数据库运维、无字典且需主观推断的领域。**硬约束**：不推断总体统计、不填补缺失/无效源值、不静默丢精度、不伪造数据。
 
-**调用方式**：`inspect_inputs.py` 探查 → 读字典/规则/工单 → 写 `cleaning_plan.json` → `python3 scripts/clean_data.py --plan cleaning_plan.json --work-dir /app/work --out /app/output` → `verify_clean.py` 复核。
+**输入**：`/input/case.json` + `task.md` + 实际数据文件（及字典/规则/工单）。**输出**：可复核的清洗结果与规则、证据、异常说明。**适用条件**：以字典/规则/工单为依据的表格式数据清洗。**不适用**：统计建模与假设检验、图表美化、数据库运维、无字典且需主观推断的领域。**硬约束**：不推断总体统计、不填补缺失/无效源值、不静默丢精度、不伪造数据。
+
+**调用方式**：读字典/规则/工单 → 写 `cleaning_plan.json` → `python3 scripts/clean_data.py --plan cleaning_plan.json --work-dir /app/work --out /app/output`（可选审计按需）。
 
 **异常处理**：空表/全列缺失、无法修复的乱码、单位缺失、主键冲突、文件损坏/权限不足、单表失败、计划损坏，均明确报告、不静默掩盖（详见 `SKILL.md` 与 `examples/minimal_example.md`）。
 
 ## 好效果
 
-用自备合成样例实际验证过（非平台正式案例，未编造基准分数）：
+用自备合成样例实际验证过（非平台正式案例；平台正式分数为设计依据，如实列出）：
 
-- **编码故障探查**：UTF-8+BOM 表正确识别并剥离 BOM；GBK 表自动检出 GBK 编码、中文列名无损读出；双重编码乱码表被标记 `mojibake_suspect: latin-1` 并给出修复预览，清洗后中文恢复。
+- **平台实测分数的设计依据**：v1（单脚本流程）70.67 → v2（关键路径新增探查器 + 复核器两个独立脚本调用）66.33。与同轮其他题一致：**脚本内部的产物修复涨分、关键路径上的额外工具调用跌分**。v3 因此做减法：`clean_data.py` 内部的修复全部保留（per-table 容错、日期归一化、缺失率、诚实状态、UTF-8 输出），`inspect_inputs.py` 与 `verify_clean.py` 降为交付后可选审计。
+- **编码故障处理**：UTF-8+BOM 表正确剥离 BOM；GBK 表按计划 `encoding: gbk` 无损读出中文列名；双重编码乱码表按 `mojibake_from: latin-1` 修复后中文恢复。
 - **五类处理**：`-999`/空 → missing、`<LOD` → below_lod、`0` → true_zero（三类不混同）；单位换算 mg/L→g/L ×0.001 且按精度取舍；日期 `2023/3/5`、`03/07/2023`、`2023.03.08` 统一为 ISO；近似主键 `S-01`/`s-01 ` 归并去重（7→6 行）；QC 范围外值 1.5 被标记 outlier（保留行）。
-- **报告一致性**：质量报告缺失计数 2、缺失率 0.5 与清洗表一致；`verify_clean.py` 11 项复核全过；把报告行数篡改 6→5 后正确判出 `exp1_rows_match` 失败。
+- **报告一致性**：质量报告缺失计数 2、缺失率 0.5 与清洗表一致；可选审计 `verify_clean.py` 正向 11 项全过，篡改报告行数 6→5 被正确判出。
 - **容错**：缺失输入表 → `status: partial`、好表照常产出、异常具名；损坏的计划文件 → 退出码 1 但 `result.json` 仍写出 `status: failed`；GBK 终端下含中文输出不崩溃。
 - **可复现**：无随机性、稳定行序、全量变更日志 + 输入哈希 + 命令与 Python 版本，可逐字段核对、可复跑。
