@@ -4,11 +4,11 @@ description: >-
   Generates and iteratively edits an academic presentation deck: builds page
   structure from paper material, applies content edits (compress, expand, change
   audience or language) while keeping terminology and numbers consistent with
-  the source, inserts figures with a redraw-vs-cite decision, versions every
-  revision with per-slide diffs and rollback, and fills a PowerPoint template
-  with an editable result plus a rendered preview. Trigger on: generate slides,
-  edit a deck, academic PPT, revise presentation, deck iteration, version
-  slides, compress or translate slides, change slide audience.
+  the source, versions every revision with per-slide diffs and rollback, and
+  fills a PowerPoint template with an editable result plus a rendered preview.
+  Trigger on: generate slides, edit a deck, academic PPT, revise presentation,
+  deck iteration, version slides, compress or translate slides, change slide
+  audience.
 ---
 
 # Academic Deck Generation & Editing
@@ -55,19 +55,23 @@ versioning, and export — while keeping every page traceable to the source.
   `output_contract`.
 - The paper/research material and the template.
 
-## Delivery order and budget (read before starting)
+## Budget rule (read before starting — non-negotiable)
 
-The runtime budget is limited (about 64 model requests / 900 s). Deliver in
-this order and stop adding steps when budget runs short:
+The runtime budget is limited (about 64 model requests / 900 s). Spend it on
+the graded core — reading the material and writing a correct outline — not on
+tool churn. The mandatory flow below is exactly five tool calls per case:
 
-1. **Core deliverables first** — `deck.pptx`, `deck.evidence_map.json`,
-   `deck.summary.json`, `versions/` + `diffs/` + `history.json`, `result.json`.
-2. **Then the preview** — export `deck.pdf` with the office renderer.
-3. **Checks last, advisory only** — `template_report.json`, `edit_check.json`,
-   `deck_check.json`, `export_check.json`, `theme_change.json`, `deck_diff.json`.
-   A failed check is recorded in `result.json.exceptions`; it never blocks,
-   deletes, or rewrites a finished deliverable, and it never triggers a fix
-   loop. Fix something only when the fix is one command and budget remains.
+1. `deck_workspace.py init` and `commit` (versioning, one call each)
+2. `inspect_template.py` (template structure)
+3. `build_deck.py` (deck + evidence/layout/summary in one call)
+4. `check_deck.py` (layout/theme/font/overlap)
+5. `check_export.py` (export consistency)
+
+plus one optional PDF preview render. Every other bundled tool is
+**demand-driven**: run it only when the case's task text explicitly asks for
+that capability (see "Demand-driven tools"). Checks are advisory: a failed
+check is recorded in `result.json.exceptions`; it never blocks, deletes, or
+rewrites a finished deliverable, and it never triggers a fix loop.
 
 Never sacrifice a finished core deliverable for a green check.
 
@@ -107,32 +111,7 @@ title/claim/bullets/notes/**figures**/evidence) plus advisory completeness
 warnings (missing evidence/notes). Review the diff before proceeding — it is
 the audit trail for "what did this edit actually change".
 
-Then verify the edit kept the numbers and units intact:
-
-```bash
-python3 scripts/check_edit.py --before deck_outline.json \
-  --after deck_outline_v2.json -o /app/output/edit_check.json
-```
-
-A dropped number or unit (e.g. "0.92" disappeared while compressing) is named
-per slide; fix the outline and re-commit so the fix is versioned too. Numbers
-added during the edit are listed for review — they must come from the source.
-
-### Phase 3 — Figures: redraw from data or cite the original
-For a figure marked `mode: redraw` (you have the underlying data), re-render it
-to match the deck instead of pasting a bitmap:
-
-```bash
-python3 scripts/redraw_figure.py --data series.csv --chart bar \
-  --x group --y accuracy,baseline --title "Accuracy by group" \
-  --ylabel "score" --out /app/work/fig3.png --font "Calibri" --dpi 300
-```
-
-`--y` accepts a comma list (grouped bars / multiple lines). A missing column or
-non-numeric value fails with a named error — in that case fall back to
-`mode: cite` with the original image. Never invent data to redraw.
-
-### Phase 4 — Inspect the template and build the deck
+### Phase 3 — Inspect the template and build the deck
 
 ```bash
 python3 scripts/inspect_template.py /app/work/template.pptx -o template_report.json
@@ -155,17 +134,9 @@ bullets** (`notes_distinct_from_bullets`). It writes `deck.evidence_map.json`,
 `deck.summary.json`, and `deck.layout_map.json` — the per-slide
 master/layout/placeholder inheritance record.
 
-When the task asks to re-style the whole deck (e.g. change the font family),
-do it at the theme level, not text box by text box:
-
-```bash
-python3 scripts/set_theme.py /app/output/deck.pptx \
-  --major-font "Georgia" --minor-font "Calibri" -o /app/output/theme_change.json
-```
-
-### Phase 5 — Export and check
-Render a PDF preview with the office renderer, then verify deck and export —
-both checks are advisory (see "Delivery order and budget"):
+### Phase 4 — Export and check
+Render a PDF preview with the office renderer (once), then verify deck and
+export — both checks are advisory (see "Budget rule"):
 
 ```bash
 python3 scripts/check_deck.py /app/output/deck.pptx \
@@ -180,7 +151,7 @@ slides, aspect unchanged, fonts embedded, no pictures lost, no blank text page.
 Record failures in `result.json.exceptions`; if a fix is one command, apply it
 and re-commit so the fix is versioned too.
 
-### Phase 6 — Iterate, roll back, and produce the before/after record
+### Phase 5 — Iterate and roll back
 For each round, commit a new version. To undo a bad edit:
 
 ```bash
@@ -190,25 +161,45 @@ python3 scripts/deck_workspace.py -w /app/work/deck_ws rollback --to v1
 `log` lists the whole history; `diff --from v1 --to v2` shows exactly what
 changed. The current version is always `/app/work/deck_ws/current.json`.
 
-If the case provided a starting deck that you adapted, also produce the
-deck-level before/after record:
-
-```bash
-python3 scripts/diff_decks.py --before /app/work/start.pptx \
-  --after /app/output/deck.pptx -o /app/output/deck_diff.json
-```
-
-### Phase 7 — Deliver under `/app/output`
+### Phase 6 — Deliver under `/app/output`
 - `deck.pptx` — editable deck (current version).
 - `deck.pdf` — rendered preview.
 - `deck.evidence_map.json` — per-slide source locations.
 - `deck.layout_map.json` — per-slide template inheritance record.
 - `deck.summary.json` — slide/notes/evidence coverage + checks.
-- `edit_check.json`, `template_report.json`, `deck_check.json`,
-  `export_check.json`, `theme_change.json`, `deck_diff.json` (as applicable).
+- `template_report.json`, `deck_check.json`, `export_check.json`.
 - `versions/`, `diffs/`, `history.json` — the iteration record.
 - `result.json` — `case_id` + `output_contract` fields + `status`, `deck`,
   `evidence_map`, `versions`, `render`, `uncertainty`, `exceptions`.
+
+## Demand-driven tools (run only when the case explicitly asks)
+
+These tools stay in the package for the capabilities they add, but they are
+NOT part of the mandatory flow. Invoke the matching tool only when the case's
+task text asks for that capability, and skip it when budget is tight:
+
+- **Whole-deck re-style** (e.g. "change the deck's font family"): re-style at
+  the theme level, not text box by text box:
+  `python3 scripts/set_theme.py /app/output/deck.pptx --major-font "Georgia"
+  --minor-font "Calibri" -o /app/output/theme_change.json`
+- **Redrawn figure** (an outline figure marked `mode: "redraw"` whose source
+  data file is provided): re-render it to match the deck instead of pasting a
+  bitmap: `python3 scripts/redraw_figure.py --data series.csv --chart bar
+  --x group --y accuracy,baseline --title "Accuracy by group" --ylabel "score"
+  --out /app/work/fig3.png --font "Calibri" --dpi 300`. `--y` accepts a comma
+  list (grouped bars / multiple lines). A missing column or non-numeric value
+  fails with a named error — fall back to `mode: cite` with the original
+  image. Never invent data to redraw.
+- **Starting deck provided** (the case gives a deck to adapt): produce the
+  deck-level before/after record:
+  `python3 scripts/diff_decks.py --before /app/work/start.pptx
+  --after /app/output/deck.pptx -o /app/output/deck_diff.json`
+- **Edit-fidelity audit** (post-delivery, budget permitting, after an outline
+  edit that changed bullet content): `python3 scripts/check_edit.py --before
+  deck_outline.json --after deck_outline_v2.json -o
+  /app/output/edit_check.json` names any dropped number or unit (e.g. "0.92"
+  disappeared while compressing) per slide; numbers added during the edit are
+  listed for review — they must come from the source.
 
 ## Output contract
 
@@ -245,23 +236,27 @@ declares. When no contract is declared, use:
 
 ## Using the bundled tools
 
+**Mandatory (per case):**
+
 - `scripts/deck_workspace.py` — versioning: `init`, `commit`, `diff`, `rollback`, `log`
   (per-slide diff covers title/claim/bullets/notes/figures/evidence; commit adds
   advisory completeness warnings)
-- `scripts/check_edit.py --before <v1.json> --after <v2.json> -o edit_check.json`
-  (numbers/units preserved across the edit; losses named per slide)
-- `scripts/redraw_figure.py --data <csv> --chart bar|line --x <col> --y <col[,col]> --out <png>`
-  (re-render a figure from the source data in deck style)
 - `scripts/inspect_template.py <template.pptx> -o template_report.json`
 - `scripts/build_deck.py --outline <json> --template <template.pptx|blank> --output <deck.pptx> --work-dir <dir>`
   (PICTURE-placeholder fill or right-half fallback with body narrowing;
   notes-echo check; also writes `deck.layout_map.json`)
-- `scripts/set_theme.py <deck.pptx> --major-font F --minor-font F --ea-font F -o theme_change.json`
 - `scripts/check_deck.py <deck.pptx> --template-report template_report.json --min-font-pt 14 -o deck_check.json`
   (includes the picture/text overlap check)
 - `scripts/check_export.py --deck <deck.pptx> --pdf <deck.pdf> -o export_check.json`
+
+**Demand-driven (only when the case explicitly asks — see that section):**
+
+- `scripts/set_theme.py <deck.pptx> --major-font F --minor-font F --ea-font F -o theme_change.json`
+- `scripts/redraw_figure.py --data <csv> --chart bar|line --x <col> --y <col[,col]> --out <png>`
 - `scripts/diff_decks.py --before <old.pptx> --after <new.pptx> -o deck_diff.json`
-- Dependencies: `python-pptx` (`pip install python-pptx` if missing);
-  `matplotlib` for `redraw_figure.py`.
+- `scripts/check_edit.py --before <v1.json> --after <v2.json> -o edit_check.json`
+
+Dependencies: `python-pptx` (`pip install python-pptx` if missing);
+`matplotlib` for `redraw_figure.py` (only when redrawing is requested).
 
 See `examples/minimal_example.md` for a complete call and illustrative output.
