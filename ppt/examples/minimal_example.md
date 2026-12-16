@@ -1,8 +1,8 @@
 # Minimal call example (illustrative)
 
-> Synthetic example showing the interface and the full flow. It is NOT a formal
-> test-case result; real results are produced by the evaluator on the platform's
-> fixed cases.
+> Synthetic example showing the interface and the complete flow. It is NOT a
+> formal test-case result; real results are produced by the evaluator on the
+> platform's fixed cases.
 
 ## 1. Input
 
@@ -14,20 +14,22 @@ A paper (PDF) with an Introduction (problem), Methods (pipeline), Results
 
 Four beats: problem (existing methods fail under condition C), method (two-stage
 pipeline M), key result (F1 0.80 -> 0.92, +12%), limitation (needs labeled data).
-One claim per slide, each with a paper location. See `templates/deck_outline_template.json`.
+One claim per slide, each with a paper location, plus `evidence` and `notes`.
+A figure that can be placed from an image file carries
+`"image": "figs/fig3.png", "mode": "cite"`. See `templates/deck_outline_template.json`.
 
-## 3. Inspect the template and build
+## 3. Build (the only mandatory script run)
 
 ```bash
-python3 scripts/inspect_template.py template.pptx -o template_report.json
 python3 scripts/build_deck.py --outline deck_outline.json \
   --template template.pptx --output /app/output/deck.pptx --work-dir /app/work
 ```
 
-A figure entry with `"image": "figs/fig3.png", "mode": "cite"` is inserted
-proportionally; a missing image becomes a labelled placeholder plus a recorded
-exception. The builder writes `deck.evidence_map.json`, `deck.summary.json`
-(including `notes_distinct_from_bullets`), and `deck.layout_map.json`.
+The builder fills titles and bullets into a real body layout, inserts the
+figure image proportionally (narrowing the body so text and image do not
+overlap), writes speaker notes, verifies slides/notes are present and that no
+notes merely repeat the bullets, and writes the three evidence files in the
+same call.
 
 ## 4. Illustrative output
 
@@ -37,12 +39,13 @@ exception. The builder writes `deck.evidence_map.json`, `deck.summary.json`
 - `deck.layout_map.json` — per slide: layout name, master, placeholders filled,
   pictures inserted.
 - `deck.summary.json` — `slide_count_matches: true`, `notes_present: true`,
-  `notes_distinct_from_bullets: true`, `slides_with_evidence: 4`.
-- `deck_check.json` — fonts on theme, layouts from template, font-size floor,
-  overflow estimate.
-- `export_check.json` — PDF pages = slides, aspect unchanged, fonts embedded,
-  no pictures lost.
+  `notes_distinct_from_bullets: true`, `slides_with_evidence: 4`, `exceptions: []`.
+- `deck.evidence_map.json` — per-slide paper locations.
 - `result.json` — `case_id`, `status`, `deck`, `evidence_map`, `render`.
+
+A PDF preview is rendered once if the office renderer is reachable; the three
+check scripts (`inspect_template.py`, `check_deck.py`, `check_export.py`) are
+optional post-delivery audits, run only when budget clearly remains.
 
 The numbers 0.80 and 0.92 come from the paper, not from memory; each slide can be
 traced to its source location.
