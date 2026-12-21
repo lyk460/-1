@@ -1,6 +1,6 @@
 # Minimal call example (illustrative)
 
-> Synthetic example showing the interface and the full six-stage flow. It is
+> Synthetic example showing the interface and the full five-stage flow. It is
 > NOT a formal test-case result; real results are produced by the evaluator on
 > the platform's fixed cases.
 
@@ -56,7 +56,7 @@ python3 scripts/run_pipeline.py --plan pipeline_plan.json --work-dir /app/work -
 
 ## 5. Illustrative output (excerpt)
 
-- `run.log`: one line per stage (import/clean/analyze/visualize/report/verify)
+- `run.log`: one line per stage (import/clean/analyze/visualize/report)
   with status, error (if any) and elapsed time.
 - `cleaned/groups.csv`: 24 -> 10 rows (14 exact-duplicate groups removed).
 - `analysis/analysis.json`: one-way ANOVA p=0.0011, η²=0.8558, Tukey HSD
@@ -65,13 +65,11 @@ python3 scripts/run_pipeline.py --plan pipeline_plan.json --work-dir /app/work -
   error bars, significance stars.
 - `report.md`: numbers back-filled from the analysis JSON — per-group n/mean/SD,
   test statistic and p, effect size, post-hoc pairs.
-- `verify.json`: 12 checks all pass (cleaned rows = quality report = analysis,
-  figures exist, report back-filled, result schema). The audit is advisory: a
-  failed check is recorded here and in `result.json.verify`, but never changes
-  the overall `status` and never enters `exceptions`.
 - `result.json`: `case_id`, `status`, `steps`, `pipeline` (command/version),
-  `verify`, `uncertainty`, `exceptions`.
+  `uncertainty`, `exceptions`, plus every field the case's `output_contract`
+  declares (re-checked field by field before delivering).
 
-Each number in the report can be traced to `analysis.json` and the cleaned table,
-and `verify.json` re-checks the hand-offs, so the whole chain can be rerun and
-checked item by item.
+Each number in the report can be traced to `analysis.json`, `change_log.jsonl`
+and `quality_report.json`, so the whole chain can be rerun and checked item by
+item. `verify_chain.py` is a manual diagnostic only — run it by hand to locate a
+suspected mismatch; it is not part of the automatic chain.

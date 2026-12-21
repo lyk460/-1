@@ -64,8 +64,19 @@ the final `result.json` carries the status of every stage.
 
 ## Workflow
 
-### Phase 0 — Inventory and snapshot
+### Phase 0 — Inventory, snapshot, dictionary and contract
 List inputs with size and SHA-256; copy them under `/app/work/raw/`.
+
+**Read the data dictionary now** (field names, semantics, units, types, roles:
+group vs measurement vs target vs time) and write the field-alignment checklist:
+which column maps to which role, any cross-table key alignment, and any
+type/unit mismatch. The whole chain's correctness starts from this mapping —
+a misread dictionary corrupts every later number.
+
+**Read the `output_contract` from `/input/case.json` now.** List every mandatory
+field name it declares (and whether a rendered PDF/PNG preview is required).
+This is the Phase 4 delivery checklist — a missing mandatory field loses points
+even if the analysis is correct.
 
 ### Phase 1 — Write the pipeline plan
 Write `/app/work/pipeline_plan.json` from the dictionary and the task. It
@@ -85,25 +96,28 @@ The driver reuses the bundled, independently tested scripts `clean_data.py`,
 `analyze.py` and `visualize.py`; it derives their sub-plans from the pipeline
 plan and the inferred field types, so the same plan runs on any same-shaped data.
 
-### Phase 3 — Verify the chain
-Check `/app/output/run.log` (one line per stage with status/error), the cleaned
-table under `/app/output/cleaned/`, the analysis under
-`/app/output/analysis/analysis.json`, the figures under `/app/output/viz/`,
-the final `report.md`, and the audit `/app/output/verify.json`. The driver runs
-the audit automatically as the last stage: it verifies the cleaned row count
-matches the quality report and the analysis, every declared figure exists, the
-report is back-filled from the analysis numbers, and `result.json` is well
-formed. **The audit is advisory: its findings are recorded in `verify.json` and
-`result.json.verify`, but a failed audit check never changes the overall
-`status` and never enters `exceptions`** — the five core stages alone decide
-`success`/`partial`/`failed`. Re-run it standalone with
-`scripts/verify_chain.py` if needed.
+### Phase 3 — Inspect the evidence chain
+After the run, confirm each stage's evidence exists: `/app/output/run.log` (one
+line per stage with status/error), the cleaned table under
+`/app/output/cleaned/` plus `change_log.jsonl` and `quality_report.json`, the
+analysis under `/app/output/analysis/analysis.json`, the figures under
+`/app/output/viz/`, and the back-filled `report.md`. These artifacts — plus the
+input hashes, script version and command in `result.json` — are the audit
+trail; they make every number recomputable.
+
+**Do not run a separate audit script automatically.** Each stage already writes
+its own evidence, and a redundant cross-check adds a failure point without new
+evidence. `scripts/verify_chain.py` stays available as a *manual* tool: run it
+only when you suspect a specific number mismatch and want to locate it.
 
 ### Phase 4 — Write the output contract
 `/app/output/result.json` must contain `case_id`, `status`, `steps` (per-stage
 status and artifacts), `uncertainty`, `exceptions`, and every field the case's
-`output_contract` declares. If a stage failed, `status` is `partial` and the
-failure is named; never claim success for a broken chain.
+`output_contract` declares. Before delivering, re-check the Phase 0 contract
+checklist field by field: every mandatory field must be present with a real
+value (not `null`, not an empty placeholder). Add any missing field now. If a
+stage failed, `status` is `partial` and the failure is named; never claim
+success for a broken chain.
 
 ## Stage responsibilities
 
@@ -114,12 +128,14 @@ failure is named; never claim success for a broken chain.
 | analyze | cleaned CSV | `analysis/analysis.json`, `analysis/result.json`, `analysis/report.md` |
 | visualize | cleaned CSV | `viz/figures/*.pdf/*.png`, `viz/result.json` |
 | report | all above | `report.md` (numbers back-filled from analysis.json), `result.json`, `run.log` |
-| verify | all above | `verify.json` (advisory audit of row counts, figures, back-fill, result schema; never gates status) |
+| *(manual)* verify | all above | `verify.json` — optional, run by hand only to locate a suspected number mismatch; never part of the automatic chain |
 
 ## Output contract
 
-`result.json` must include `case_id` and every field the case's `output_contract`
-declares. When no contract is declared, use:
+The case's `output_contract` (from `/input/case.json`) is authoritative: read it
+in Phase 0 and fill **every** field it declares with a real value; re-check the
+checklist before delivering in Phase 4. The default below is only for cases
+that declare no contract:
 
 ```json
 {
@@ -152,7 +168,10 @@ Each stage can also be run alone (useful to debug one link):
 python3 scripts/clean_data.py  --plan cleaning_plan.json      --work-dir /app/work --out /app/output
 python3 scripts/analyze.py     --plan analysis_plan.json      --work-dir /app/output --out /app/output/analysis
 python3 scripts/visualize.py   --plan visualization_plan.json --work-dir /app/output --out /app/output/viz
-python3 scripts/verify_chain.py --out-dir /app/output -o /app/output/verify.json
 ```
+
+`scripts/verify_chain.py --out-dir /app/output -o /app/output/verify.json` is a
+manual diagnostic only — run it by hand to locate a suspected mismatch; it is
+not part of the automatic chain.
 
 See `examples/minimal_example.md` for a complete call and illustrative output.

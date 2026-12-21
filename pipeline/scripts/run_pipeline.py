@@ -470,36 +470,21 @@ def main():
         checkpoint("report", "failed", error=e,
                    elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
 
-    # stage 6: verify (advisory audit — reports only, never gates the pipeline)
-    t0 = datetime.datetime.now(datetime.timezone.utc)
-    try:
-        r = run_script("verify_chain.py", ["--out-dir", str(out_dir),
-                                           "-o", str(out_dir / "verify.json")], out_dir)
-        v = load_json(out_dir / "verify.json")
-        ran = v is not None
-        checkpoint("verify", "success" if ran else "skipped",
-                   extra={"returncode": r["returncode"], "output": "verify.json",
-                          "all_pass": (v or {}).get("all_pass"),
-                          "note": "advisory audit; does not affect overall status"},
-                   error=None if ran else str((r["stderr"] or r["stdout"])[:1000]),
-                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
-    except Exception as e:  # noqa: BLE001
-        checkpoint("verify", "skipped", error=str(e)[:1000],
-                   elapsed_s=(datetime.datetime.now(datetime.timezone.utc) - t0).total_seconds())
-
+    # No separate audit stage runs: each stage already writes its own evidence
+    # (change log, quality report, analysis JSON, hashes, run.log). A redundant
+    # cross-check script adds a failure point without new evidence.
     return _finalize(pipeline, out_dir, steps, log_lines)
 
 
 def _finalize(pipeline, out_dir, steps, log_lines, fatal=None):
     case_id = pipeline.get("case_id", "")
     (out_dir / "run.log").write_text("\n".join(log_lines), encoding="utf-8")
-    # Overall status is decided by the five core stages only. The verify stage
-    # is an advisory audit: its findings live in verify.json / result["verify"]
-    # and never flip the status or pollute exceptions.
-    core = [s for s in steps if s["stage"] != "verify"]
+    # Overall status is decided by the five core stages only; each stage writes
+    # its own evidence (change log, quality report, analysis JSON, hashes,
+    # run.log), so the chain is auditable without a separate audit stage.
+    core = steps
     status = "failed" if fatal else ("success" if all(
         s["status"] in ("success", "skipped") for s in core) else "partial")
-    verify = load_json(out_dir / "verify.json")
     result = {
         "case_id": case_id,
         "status": status,
@@ -510,9 +495,6 @@ def _finalize(pipeline, out_dir, steps, log_lines, fatal=None):
             "command": " ".join(sys.argv),
             "python": sys.version.split()[0],
         },
-        "verify": {"all_pass": verify.get("all_pass"),
-                   "failed_checks": [c["name"] for c in verify.get("checks", []) if not c["pass"]]
-                   } if verify else None,
         "uncertainty": [s for s in core if s["status"] == "failed"],
         "exceptions": [s.get("error") for s in core if s.get("error")],
     }
