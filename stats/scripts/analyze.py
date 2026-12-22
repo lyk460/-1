@@ -326,6 +326,22 @@ def group_analysis(cols, rows, group_col, numeric_col, alpha):
         out["mean_ci"] = {g: {"mean": round(mean_ci[g][2], 4),
                               "ci_lo": round(mean_ci[g][0], 4),
                               "ci_hi": round(mean_ci[g][1], 4)} for g in order}
+        # raw mean difference with 95% CI (domain units), direction = order[0] - order[1]
+        n1, n2 = len(a), len(b)
+        m1, m2 = float(np.mean(a)), float(np.mean(b))
+        s1 = float(np.std(a, ddof=1)) if n1 > 1 else 0.0
+        s2 = float(np.std(b, ddof=1)) if n2 > 1 else 0.0
+        diff = m1 - m2
+        if n1 >= 2 and n2 >= 2 and (s1 > 0 or s2 > 0):
+            se = math.sqrt(s1 ** 2 / n1 + s2 ** 2 / n2)
+            dfw = (se ** 2) ** 2 / ((s1 ** 2 / n1) ** 2 / (n1 - 1) + (s2 ** 2 / n2) ** 2 / (n2 - 1))
+            tcrit = stats.t.ppf(0.975, dfw)
+            out["mean_difference"] = {
+                "direction": f"{order[0]} - {order[1]}",
+                "diff": round(diff, 4),
+                "ci_lo": round(diff - tcrit * se, 4),
+                "ci_hi": round(diff + tcrit * se, 4),
+            }
     else:
         # k > 2
         lev = stats.levene(*[groups[g] for g in order])
@@ -394,6 +410,72 @@ def dunn_test(groups, order):
     return pairs
 
 
+def cramers_v(table):
+    """Cramer's V from a contingency table (categorical association strength)."""
+    table = np.asarray(table, dtype=float)
+    n = table.sum()
+    min_dim = min(table.shape) - 1
+    if min_dim <= 0 or n == 0:
+        return None
+    chi2 = float(stats.chi2_contingency(table, correction=False)[0])
+    return float(np.sqrt(chi2 / (n * min_dim)))
+
+
+def categorical_association(cols, rows, col_a, col_b, alpha):
+    """Chi-square independence test + Cramer's V for two categorical columns."""
+    ia, ib = cols.index(col_a), cols.index(col_b)
+    pairs = [(str(r[ia]).strip(), str(r[ib]).strip()) for r in rows
+             if str(r[ia]).strip() != "" and str(r[ib]).strip() != ""]
+    n = len(pairs)
+    levels_a = sorted({p[0] for p in pairs})
+    levels_b = sorted({p[1] for p in pairs})
+    if len(levels_a) < 2 or len(levels_b) < 2:
+        return {"type": "categorical_association", "col_a": col_a, "col_b": col_b,
+                "n": n, "test": {"method": "chi-square (independence)", "p": None},
+                "effect_size": None,
+                "interpretation": ("association undefined: fewer than 2 levels in one "
+                                   "column after removing empty cells.")}
+    table = np.zeros((len(levels_a), len(levels_b)))
+    ia_ = {v: i for i, v in enumerate(levels_a)}
+    ib_ = {v: i for i, v in enumerate(levels_b)}
+    for x, y in pairs:
+        table[ia_[x], ib_[y]] += 1
+    try:
+        chi2, p, dof, _expected = stats.chi2_contingency(table, correction=False)
+        v = cramers_v(table)
+        warn = ""
+        if min(table.shape) > 1:
+            row_sums = table.sum(axis=1, keepdims=True)
+            col_sums = table.sum(axis=0, keepdims=True)
+            expected = (row_sums * col_sums) / table.sum()
+            if (expected < 5).any():
+                warn = (" some expected cell counts < 5; chi-square may be "
+                        "unreliable — consider Fisher's exact test.")
+        label = "small" if v < 0.1 else ("medium" if v < 0.3 else "large")
+    except Exception as e:  # noqa: BLE001
+        return {"type": "categorical_association", "col_a": col_a, "col_b": col_b,
+                "n": n, "error": f"{type(e).__name__}: {e}",
+                "interpretation": "association could not be computed."}
+    sig = p is not None and p < alpha
+    interp = (f"{col_a} x {col_b}: chi-square test of independence "
+              f"statistic={round(float(chi2), 4)}, df={int(dof)}, "
+              f"p={round(float(p), 6)} -> "
+              + ("statistically associated" if sig else "not statistically associated")
+              + f" at alpha={alpha}. Effect size Cramer's V = {round(v, 4)} ({label}); "
+              + "V measures association strength only, not a causal or directional effect.")
+    if warn:
+        interp += warn
+    return {"type": "categorical_association",
+            "col_a": col_a, "col_b": col_b, "n": n,
+            "levels_a": levels_a, "levels_b": levels_b,
+            "contingency": [[int(x) for x in row] for row in table],
+            "test": {"method": "chi-square (independence)",
+                     "statistic": round(float(chi2), 4), "dof": int(dof),
+                     "p": round(float(p), 6)},
+            "effect_size": {"cramers_v": round(v, 4), "label": label},
+            "interpretation": interp}
+
+
 def regression_analysis(cols, rows, target_col, predictors, alpha):
     ca = column_arrays(cols, rows)
     y = [try_float(v) for v in ca[target_col]]
@@ -457,6 +539,33 @@ def interpret_group(out, alpha):
         sig_pairs = [pp for pp in ph["pairs"] if (pp.get("p_adj", pp.get("p")) is not None
                      and pp.get("p_adj", pp.get("p")) < alpha)]
         lines.append(f"Post-hoc ({ph['method']}): {len(sig_pairs)} significant pair(s).")
+    ci_handled = False
+    if "d" in es and "ci_lo" in es and "ci_hi" in es:
+        ci_handled = True
+        lo, hi = es["ci_lo"], es["ci_hi"]
+        width = hi - lo
+        base = ("The 95% CI "
+                f"[{lo}, {hi}] is the range for the estimated effect, not for "
+                "individual observations;")
+        if lo > 0 or hi < 0:
+            lines.append(f"{base} it excludes zero, so the effect's direction is well-supported.")
+        elif width <= 0.2:  # narrower than Cohen's d 'small' threshold
+            lines.append(f"{base} it is narrow and centered near zero — consistent "
+                         "with no effect larger than small (here a 'no meaningful "
+                         "difference' reading is defensible).")
+        else:
+            lines.append(f"{base} it straddles zero and is wide — inconclusive: no "
+                         "evidence of a difference, and the sample may be underpowered.")
+    if out.get("mean_difference"):
+        md = out["mean_difference"]
+        lines.append(f"Mean difference ({md['direction']}) = {md['diff']} in the "
+                     f"outcome's own units, 95% CI [{md['ci_lo']}, {md['ci_hi']}].")
+    if sig:
+        lines.append("Statistical significance does not by itself mean practical "
+                     "importance; judge the effect size and CI in the field's context.")
+    elif p is not None and not ci_handled:
+        lines.append("A non-significant result is not evidence of no effect — the "
+                     "sample may simply be underpowered.")
     return " ".join(lines)
 
 
@@ -467,6 +576,10 @@ def interpret_regression(out, alpha):
         lines.append(f"{c['predictor']} vs {out['target']}: Pearson r={c['pearson_r']} "
                      f"(95% CI [{c['ci_lo']}, {c['ci_hi']}]), {fmt_p(c['p'])}, "
                      + ("significant" if sig else "not significant") + ".")
+    lines.append("Confidence intervals are ranges for the estimated r/slope, not for "
+                 "individual observations; significance does not by itself imply "
+                 "practical importance. A non-significant result is not evidence of "
+                 "no effect — the sample may be underpowered.")
     return " ".join(lines)
 
 
@@ -514,6 +627,10 @@ def _render_analysis_md(a, alpha):
             md += [f"- effect size: eta-squared={_num(es['eta_squared'])}"]
         elif es.get("epsilon_squared") is not None:
             md += [f"- effect size: epsilon-squared={_num(es['epsilon_squared'])}"]
+        if a.get("mean_difference"):
+            mdd = a["mean_difference"]
+            md += [f"- mean difference ({mdd['direction']}): {_num(mdd['diff'])} "
+                   f"95% CI [{_num(mdd['ci_lo'])}, {_num(mdd['ci_hi'])}] (outcome units)"]
         ph = a.get("posthoc") or {}
         if ph.get("pairs"):
             sig = [pp for pp in ph["pairs"]
@@ -530,6 +647,15 @@ def _render_analysis_md(a, alpha):
             md += [f"- {r['predictor']}: slope={_num(r['slope'])} "
                    f"(95% CI [{_num(r['slope_ci_lo'])}, {_num(r['slope_ci_hi'])}]), "
                    f"R2={_num(r['r_squared'])}, {fmt_p(r['p'])}"]
+        md += [f"- interpretation: {a.get('interpretation', '')}", ""]
+    elif a.get("type") == "categorical_association":
+        md += [f"## {a['col_a']} x {a['col_b']} (categorical association)", ""]
+        t = a.get("test") or {}
+        md += [f"- test: {t.get('method', 'n/a')} (statistic={_num(t.get('statistic'))}, "
+               f"df={_num(t.get('dof'))}, {fmt_p(t.get('p'))}); n={a.get('n')}"]
+        es = a.get("effect_size") or {}
+        if es and es.get("cramers_v") is not None:
+            md += [f"- effect size: Cramer's V={_num(es['cramers_v'])} ({es.get('label', '')})"]
         md += [f"- interpretation: {a.get('interpretation', '')}", ""]
     else:
         md += ["## Descriptive statistics", ""]
@@ -673,6 +799,20 @@ def _run(args, out_dir: Path):
         analyses.append({"type": "descriptive_correlation",
                          "descriptive": desc, "correlations": corr_matrix,
                          "interpretation": "Descriptive statistics and pairwise Pearson correlations."})
+
+    # categorical x categorical association (chi-square + Cramer's V), if planned
+    for pair in list(plan.get("categorical_assoc") or []):
+        if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
+            continue
+        ca_col, cb_col = pair
+        if ca_col not in cols or cb_col not in cols:
+            exceptions.append(f"categorical_assoc: column {ca_col}/{cb_col} not in data")
+            continue
+        try:
+            a = categorical_association(cols, rows, ca_col, cb_col, alpha)
+            analyses.append(a)
+        except Exception as e:  # noqa: BLE001
+            exceptions.append(f"categorical_assoc {ca_col}x{cb_col}: {type(e).__name__}: {e}")
 
     # provenance
     prov = {"script_version": SCRIPT_VERSION, "plan": args.plan,

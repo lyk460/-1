@@ -10,21 +10,21 @@
 
 交付一个确定性、可复核的统计分析 Skill（`SKILL.md` + `scripts/analyze.py` + `scripts/verify_stats.py`（numpy/scipy + 标准库 sqlite3/csv）+ 模板 + 示例）。
 
-**关键流程**（读入 → 质检 → 描述 → 假设检验 → 推断 → 效应量 → 解释 → 输出 → 复核）：
+**关键流程**（框定 → 读入 → 质检 → 描述 → 假设检验 → 推断 → 效应量 → 解释 → 输出 → 复核）：
 
-1. **盘点快照**：列文件与 SHA-256，复制到 `/app/work/raw/`，永不覆盖原件。
-2. **读取**：读 `case.json` 与数据字典；SQLite 枚举表与列（`PRAGMA table_info`），CSV 嗅探分隔符、单元格按文本读取以保精度。
+1. **框定 + 盘点快照**：先写清假设、结局/预测变量、设计（组数、独立比较）、目标效应量、多重比较家族，再列文件与 SHA-256、复制到 `/app/work/raw/`；确认性分析与探索性分析分开标注；配对/重复设计不在自动化范围内，遇之则具名标记、不套独立检验。
+2. **读取**：读 `case.json` 与数据字典；SQLite 枚举表与列（`PRAGMA table_info`），CSV 嗅探分隔符、单元格按文本读取以保精度；**逐字段记录单位与类型（μg vs mg、字符串 vs 数值），字典未交代且任务需要时停止追问、不硬算**。
 3. **数据质量**：缺失计数、1.5×IQR 异常识别、精确重复行去重（记录删除数）；缺失不静默当 0。
 4. **描述统计**：n、均值、SD、中位数、四分位数、偏度、峰度，注明单位。
 5. **假设检验**：Shapiro–Wilk 正态性、Levene 方差齐性，结果决定后续方法。
-6. **推断**：两组 → t/Welch/Mann–Whitney；多组 → ANOVA+Tukey 或 Kruskal–Wallis+Dunn（Bonferroni）；连续变量 → Pearson/Spearman + 简单线性回归。
+6. **推断**：两组 → t/Welch/Mann–Whitney；多组 → ANOVA+Tukey 或 Kruskal–Wallis+Dunn（Bonferroni）；连续变量 → Pearson/Spearman + 简单线性回归；**分类×分类 → 卡方独立性检验 + Cramér's V**（稀疏单元给出期望频数警告）。
 7. **族级多重比较校正**：同一分组上对多个变量做检验时，除事后两两校正外，再加 **Holm-Bonferroni 族校正**——每个检验带 `p_raw`/`p_holm`/`family_size`/`significant_after_holm`，杜绝"多测几个变量总有一个显著"。
 8. **分组列防护**：分组列若是连续型（>20 个不同数值）则拒绝当作因子，具名记入 `exceptions`、`status: partial` 并请求正确分组变量——字段口径不明时不硬算。
-9. **效应量与区间**：Cohen's d、η²、ε²、Pearson r，均带 95% CI。
-10. **解释与报告**：`report.md` 数字全部从分析结果**回填**（每组 n/mean/SD、统计量与 p、Holm 校正 p、效应量与 CI、回归 r/slope/R²/CI），不是手写文字。
+9. **效应量与区间**：Cohen's d、η²、ε²、Pearson r、**Cramér's V**，均带 95% CI（分类关联以 V 量级标注）；两组另报**原始均值差 + 95% CI（域单位）**，解释时按 CI 是否跨 0、宽窄给出「方向明确 / 检验力不足 / 一致于无效应」三态判断。
+10. **解释与报告**：`report.md` 数字全部从分析结果**回填**（每组 n/mean/SD、统计量与 p、Holm 校正 p、效应量与 CI、回归 r/slope/R²/CI），不是手写文字；**非显著写作「无差异的证据不足」而非「无差异」，区分确认性与探索性，统计显著≠实际重要**。
 11. **容错与诚实状态**：单变量检验失败不拖垮其余变量（具名记 `exceptions`，`status: partial`）；数据文件不可读或计划损坏时 `result.json` 仍写出 `status: failed`；stdout 强制 UTF-8，中文环境不崩。
 12. **复核**：`verify_stats.py` 重开产物做自洽性审计——p∈[0,1]、CI 必含点估计、R²∈[0,1]、组 n 之和=n_total、Holm p≥原始 p、报告确实回填了分析数字。
-13. **输出**：`/app/output/result.json`（含 `case_id` 与题面 `output_contract` 字段）、`report.md`、`analysis.json`、`provenance.json`（含命令与 Python 版本）、`verify_stats.json`、可选 `plots/`。
+13. **输出与契约核对**：`/app/output/result.json`（含 `case_id` 与题面 `output_contract` **全部必填字段**，交付前逐字段核对、缺一个补一个）、`report.md`、`analysis.json`、`provenance.json`（含命令与 Python 版本）、`verify_stats.json`、可选 `plots/`。
 
 **输入**：`/input/case.json` + `task.md` + SQLite/CSV 数据（及字典）。**输出**：可复核的统计结果、效应量与区间、解释、证据与异常说明。**适用**：以字典为依据的表格数据统计（组间比较、关联、回归）。**不适用**：实验设计、样本量估算、论文写作。**硬约束**：先检验假设再选方法、p 值必配效应量与 CI、多重比较校正、不静默丢缺失/异常、不伪造数据。
 
@@ -39,5 +39,8 @@
 - **正确性**：三组合成数据（10 行）→ 正态+方差齐 → one-way ANOVA（F=20.77, p=0.0011）+ Tukey 事后；混凝土 SQLite 回归（80 行）→ 三个预测变量的 r/slope/R²/CI 全部带区间。
 - **族级 Holm 校正**：两变量族（family_size=2）→ value2 的 p 从 1.96e-05 校正为 3.9e-05，与手算一致；单变量时不加校正（不误伤）。
 - **分组列防护**：把连续型 cement 列（79 个不同值）误设为分组列 → 拒绝计算、`status: partial`、异常具名说明；缺数据文件 → 退出码 1 且 `result.json` 写出 `status: failed`。
+- **分类关联**（v3 新增）：两分类列（sex×smoker）→ 卡方独立性 χ²=0.5333/df=1/p=0.4652 + Cramér's V=0.2582（medium），稀疏单元自动给出「期望频数<5、宜用 Fisher 精确检验」警告；`verify_stats.py` 对该产物 8 项检查全过。
+- **结果解释措辞**（v3 强化）：生成的解释明确「统计显著≠实际重要」「CI 是估计量的范围、不是个体取值范围」「非显著＝无差异的证据不足、不是无差异」（非显著分组样例实测已出现）。
+- **域单位均值差 + CI 决策**（v3 新增）：两组样例实测报 `mean difference (A-B) = -5.5, 95% CI [-7.73, -3.27]（outcome units）`，解释给出「CI 不含 0 → 方向明确」；非显著样例给出「CI 跨 0 且宽 → 检验力不足、无法下结论」。
 - **报告回填与复核**：`report.md` 含每组 n/mean/SD 与全部检验数字；`verify_stats.py` 对分组与回归产物全过；把 p 篡改为 1.7 后正确判出 `p_values_in_range` 与 `holm_ge_raw` 两项失败。
 - **可复现**：无随机性、稳定行序、输入哈希 + 命令与 Python 版本记录，可复跑出同一组数字。
