@@ -66,8 +66,7 @@ python3 scripts/clean_data.py \
 ```
 
 One call produces the cleaned tables, flags view, change log, quality report,
-provenance, and `result.json`. `inspect_inputs.py` and `verify_clean.py` are
-optional post-delivery audits, run only when budget clearly remains.
+provenance, and `result.json`.
 
 ## 5. Illustrative output
 

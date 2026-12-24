@@ -50,10 +50,8 @@ source values are marked, never imputed.
 4. **Deliver** `result.json` with every `output_contract` field plus `case_id`,
    `status`, and artifact paths.
 
-Budget is tight (~64 model requests / 900 s). Steps 1–2 are the graded core;
-spend nothing on optional tool churn. `inspect_inputs.py` and `verify_clean.py`
-are optional aids — run them only after the core is delivered and budget clearly
-remains; their findings never block delivery.
+Budget is tight (~64 model requests / 900 s). Steps 1–2 are the graded core; run
+only `clean_data.py` once and spend nothing on extra tool calls.
 
 ## Field model (build from the dictionary)
 
@@ -129,7 +127,7 @@ See `examples/minimal_example.md`.
 
 ## Scripts
 
-- `scripts/clean_data.py` — mandatory, once per case (Core workflow step 3).
-- `scripts/inspect_inputs.py` — optional: encoding/BOM/mojibake/delimiter report.
-- `scripts/verify_clean.py` — optional: recompute every report number from the
-  delivered tables.
+- `scripts/clean_data.py` — the single mandatory script; run it once per case
+  (Core workflow step 3). It performs encoding detection/repair, field
+  classification, unit conversion, deduplication, and report generation, and
+  writes `result.json` in the same call.
