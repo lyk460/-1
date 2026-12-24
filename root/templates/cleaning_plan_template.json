@@ -6,7 +6,7 @@
       "id": "table1",
       "path": "raw/table1.csv",
       "format": "csv",
-      "encoding": "utf-8",
+      "encoding": "auto",
       "mojibake_from": null,
       "header": true,
       "primary_key": ["sample_id"],
@@ -20,8 +20,10 @@
           "factor": 1.0,
           "precision": 3,
           "missing": ["", "-999", "NA"],
+          "structural_absence": ["N/A", "not applicable"],
           "not_detected": ["nd", "not detected"],
           "below_lod": ["<LOD", "<0.01"],
+          "above_lod": [">ULOQ", "saturated"],
           "true_zero": ["0", "0.0"],
           "range": [0.0, 150.0]
         }

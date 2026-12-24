@@ -79,6 +79,75 @@ def repair_mojibake(text: str, wrong_encoding: str) -> str:
         return text
 
 
+# Classic signature of UTF-8 bytes misread as latin-1: a lead byte (C2/C3/E2/…)
+# rendered as Ã/Â/â/Î/Ï/Ð/Ñ followed by one or more continuation bytes 0x80-0xbf.
+_MOJIBAKE_RE = re.compile(r"[ÃÂâÎÏÐÑ][\x80-\xbf]+")
+
+
+def repair_mojibake_sequences(text: str) -> str:
+    """Repair each mojibake run in-place, leaving other characters untouched.
+
+    Works when double-encoded runs are mixed with valid UTF-8 (e.g. Chinese),
+    which a whole-text re-encode cannot handle.
+    """
+    def _fix(m):
+        seq = m.group(0)
+        try:
+            return seq.encode("latin-1", errors="strict").decode("utf-8", errors="strict")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            return seq
+    return _MOJIBAKE_RE.sub(_fix, text)
+
+
+def _cjk_stats(text: str):
+    """Count CJK ideographs and their density (fraction of all characters)."""
+    if not text:
+        return 0, 0.0
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    return cjk, cjk / len(text)
+
+
+def detect_and_decode(raw_bytes: bytes):
+    """Auto-detect storage encoding and repair double-encoded mojibake.
+
+    Returns (text, encoding_used, mojibake_from). Prefers UTF-8; distinguishes
+    GBK (Chinese, CJK-dense) from latin-1 (Western high bytes like µ/é/°); and
+    repairs UTF-8 bytes that were misread as latin-1.
+    """
+    # 1. UTF-8 (strict): the common clean case.
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    else:
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        if _MOJIBAKE_RE.search(text):
+            repaired = repair_mojibake_sequences(text)
+            if repaired != text:
+                return repaired, "utf-8", "latin-1"
+        return text, "utf-8", None
+    # 2. GBK only when the decoded text is plausibly Chinese: GBK is a greedy
+    # DBCS that "succeeds" on almost any byte pair, so accept it only when the
+    # result actually contains a meaningful density of CJK ideographs.
+    try:
+        gbk_text = raw_bytes.decode("gbk")
+    except UnicodeDecodeError:
+        gbk_text = None
+    if gbk_text is not None:
+        cjk, dens = _cjk_stats(gbk_text)
+        if cjk >= 2 and dens >= 0.03:
+            return gbk_text, "gbk", None
+    # 3. latin-1 fallback (never fails), with mojibake repair when the
+    # double-encoded signature is present.
+    text = raw_bytes.decode("latin-1")
+    if _MOJIBAKE_RE.search(text):
+        repaired = repair_mojibake_sequences(text)
+        if repaired != text:
+            return repaired, "latin-1", "latin-1"
+    return text, "latin-1", None
+
+
 def normalize_key(value: str) -> str:
     """Normalize a primary-key value for dedup grouping: case/space-insensitive."""
     if value is None:
@@ -122,17 +191,19 @@ def sentinel_list(spec, key):
 def read_table(path: Path, tspec: dict):
     """Read a table file, returning (columns, rows) where rows are lists of str."""
     fmt = (tspec.get("format") or "csv").lower()
-    encoding = tspec.get("encoding") or "utf-8"
+    encoding = tspec.get("encoding")
     mojibake_from = tspec.get("mojibake_from")
 
     raw_bytes = path.read_bytes()
-    text = raw_bytes.decode(encoding, errors="replace")
-    if text.startswith("\ufeff"):
-        text = text[1:]
+    if encoding in (None, "auto", "") and not mojibake_from:
+        text, encoding, mojibake_from = detect_and_decode(raw_bytes)
+    else:
+        text = raw_bytes.decode(encoding or "utf-8", errors="replace")
+        if text.startswith("\ufeff"):
+            text = text[1:]
+        if mojibake_from:
+            text = repair_mojibake(text, mojibake_from)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-
-    if mojibake_from:
-        text = repair_mojibake(text, mojibake_from)
 
     if fmt == "json":
         data = json.loads(text)
@@ -176,19 +247,27 @@ def classify(raw: str, spec: dict):
     s = raw.strip()
     key = s.lower()
     missing = sentinel_list(spec, "missing")
+    structural_absence = sentinel_list(spec, "structural_absence") or _DEFAULT_STRUCTURAL_ABSENCE
     not_detected = sentinel_list(spec, "not_detected")
     below_lod = sentinel_list(spec, "below_lod")
+    above_lod = sentinel_list(spec, "above_lod") or _DEFAULT_ABOVE_LOD
     true_zero = sentinel_list(spec, "true_zero")
     dtype = (spec.get("dtype") or "text").lower()
 
     if s == "" or key in missing:
         return {"cleaned": "", "status": "missing", "numeric": None,
                 "converted": False, "outlier": False, "raw": raw}
+    if key in structural_absence:
+        return {"cleaned": "", "status": "structural_absence", "numeric": None,
+                "converted": False, "outlier": False, "raw": raw}
     if key in not_detected:
         return {"cleaned": "", "status": "not_detected", "numeric": None,
                 "converted": False, "outlier": False, "raw": raw}
     if key in below_lod or s.startswith("<"):
         return {"cleaned": "", "status": "below_lod", "numeric": None,
+                "converted": False, "outlier": False, "raw": raw}
+    if key in above_lod or s.startswith(">"):
+        return {"cleaned": "", "status": "saturation", "numeric": None,
                 "converted": False, "outlier": False, "raw": raw}
     if key in true_zero:
         return {"cleaned": "0", "status": "true_zero", "numeric": 0.0,
@@ -282,13 +361,22 @@ def deduplicate(columns, rows, keys, keep_mode):
 
 _STATUS_RULE = {
     "missing": "missing",
+    "structural_absence": "structural-absence",
     "not_detected": "not-detected",
     "below_lod": "below-lod",
+    "saturation": "saturation",
     "true_zero": "true-zero",
     "invalid": "invalid-value",
 }
 
-_ISSUE_STATUSES = {"missing", "not_detected", "below_lod", "true_zero", "invalid"}
+_ISSUE_STATUSES = {
+    "missing", "structural_absence", "not_detected", "below_lod",
+    "saturation", "true_zero", "invalid",
+}
+
+# Sensible defaults when the dictionary does not enumerate them explicitly.
+_DEFAULT_STRUCTURAL_ABSENCE = ["n/a", "not applicable", "not assessed", "not measured"]
+_DEFAULT_ABOVE_LOD = ["saturated", "sat", "above detection limit", "above uloq"]
 
 
 def process_table(plan, tspec, work_dir: Path):
@@ -393,11 +481,12 @@ def build_quality_report(results):
         for (field, status), n in sorted(t["issue_counts"].items()):
             per_field.setdefault(field, {})
             per_field[field][status] = n
-        # missing rate per field (rubric asks for rates, not only counts)
+        # non-valid rate per field (rubric asks for rates, not only counts):
+        # every status that is not a real measurement counts toward the rate.
         rows_after = max(t["rows_after"], 1)
         for field, issues in per_field.items():
-            miss = issues.get("missing", 0) + issues.get("not_detected", 0) \
-                + issues.get("below_lod", 0)
+            miss = sum(issues.get(st, 0) for st in _ISSUE_STATUSES
+                       if st not in ("true_zero", "invalid"))
             if miss:
                 issues["missing_rate"] = round(miss / rows_after, 4)
         tables.append({
