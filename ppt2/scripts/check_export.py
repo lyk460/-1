@@ -113,30 +113,9 @@ def pdf_page_texts(pdf_bytes):
     return texts, "raw-stream-heuristic"
 
 
-def _unreadable_report(deck, pdf, reason):
-    n_slides = None
-    try:
-        n_slides = slide_count(Path(deck))
-    except Exception:  # noqa: BLE001
-        pass
-    return {"script_version": SCRIPT_VERSION, "deck": str(deck), "pdf": str(pdf),
-            "slides": n_slides, "pdf_pages": None, "deck_pictures": None,
-            "pdf_images": None, "text_extractor": "none",
-            "checks": [{"name": "pdf_readable",
-                        "required": "PDF file exists and is readable",
-                        "measured": reason, "pass": False,
-                        "note": "keep the editable deck and re-render the preview when possible"}],
-            "all_pass": False}
-
-
 def check(deck, pdf):
     pptx_path, pdf_path = Path(deck), Path(pdf)
-    if not pdf_path.exists():
-        return _unreadable_report(deck, pdf, f"missing: {pdf_path}")
-    try:
-        pdf_bytes = pdf_path.read_bytes()
-    except Exception as e:  # noqa: BLE001
-        return _unreadable_report(deck, pdf, f"unreadable: {e}")
+    pdf_bytes = pdf_path.read_bytes()
     checks = []
 
     def add(name, required, measured, passed, note=""):

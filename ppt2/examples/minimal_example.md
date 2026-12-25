@@ -1,8 +1,8 @@
 # Minimal call example (illustrative)
 
-> Synthetic example showing the interface and the complete flow. It is NOT a
-> formal test-case result; real results are produced by the evaluator on the
-> platform's fixed cases.
+> Synthetic example showing the interface and the full flow. It is NOT a formal
+> test-case result; real results are produced by the evaluator on the platform's
+> fixed cases.
 
 ## 1. Input
 
@@ -31,12 +31,15 @@ python3 scripts/deck_workspace.py -w deck_ws commit \
 ```
 
 The commit returns a per-slide diff covering title/claim/bullets/notes/
-**figures**/evidence plus advisory completeness warnings — the audit trail of
-the edit. (Post-delivery and budget permitting, `check_edit.py --before
-deck_outline.json --after deck_outline_v2.json -o edit_check.json` verifies
-numbers and units survived the edit.)
+**figures**/evidence, e.g.:
 
-## 4. Inspect template, build, verify (the mandatory path)
+```json
+{"changed_slides": [
+  {"slide": "s1", "changes": [{"field": "bullets", "before": ["…","…","…"], "after": ["…","…"]}]},
+  {"slide": "s3", "changes": [{"field": "figures", "before": [], "after": [{"ref": "Fig. 3", "image": "figs/fig3.png", "mode": "cite"}]}]}]}
+```
+
+## 4. Inspect template, build, verify
 
 ```bash
 python3 scripts/inspect_template.py template.pptx -o template_report.json
@@ -48,24 +51,12 @@ python3 scripts/check_export.py --deck /app/output/deck.pptx --pdf /app/output/d
   -o export_check.json
 ```
 
-A figure with an `image` path fills the layout's PICTURE placeholder when one
-exists (placeholder API), otherwise it is inserted proportionally into the
-right half while the body text narrows to the left — text and image never
-overlap. `deck.summary.json` flags notes that merely repeat bullets;
-`deck.layout_map.json` records the per-slide master/layout inheritance.
+The figure with an `image` path is inserted proportionally; a missing image
+becomes a labelled placeholder plus a recorded exception. `deck.summary.json`
+flags any notes that merely repeat bullets; `deck.layout_map.json` records the
+per-slide master/layout inheritance.
 
-## 5. Demand-driven tools (only when the case asks for that capability)
-
-- Whole-deck re-style: `set_theme.py` at the theme level (never text box by
-  text box).
-- A figure marked `mode: redraw` with a data file: `redraw_figure.py --data
-  series.csv --chart bar --x group --y accuracy,baseline --title ...
-  --out /app/work/fig3.png`. A missing column or non-numeric value fails with
-  a named error — fall back to `mode: cite`.
-- A starting deck to adapt: `diff_decks.py` produces the original-vs-adapted
-  record.
-
-## 6. Iterate / roll back
+## 5. Iterate / roll back
 
 ```bash
 python3 scripts/deck_workspace.py -w deck_ws diff --from v1 --to v2
@@ -73,7 +64,7 @@ python3 scripts/deck_workspace.py -w deck_ws rollback --to v1   # undo a bad edi
 python3 scripts/deck_workspace.py -w deck_ws log
 ```
 
-## 7. Outputs
+## 6. Outputs
 
 - `deck.pptx`, `deck.pdf`, `deck.evidence_map.json`, `deck.layout_map.json`,
   `deck.summary.json`, `template_report.json`, `deck_check.json`, `export_check.json`.
