@@ -65,10 +65,24 @@ structure.
 ### Phase 1 — Generate the outline (v1)
 Read the material, extract the main line (problem / method / key results /
 limitations), and write `deck_outline.json` (see
-`templates/deck_outline_template.json`). One claim per slide; bullets are short
-phrases; every slide carries `evidence` (paper location) and `notes`. Put figures
-on the pages that argue with them; mark each figure `mode: "redraw"` (you have
-the data) or `mode: "cite"` (use the original image).
+`templates/deck_outline_template.json`). One claim per slide; every slide carries:
+
+- `role` — its narrative role (`hook / background / method / results /
+  conclusion / limitations / references`). The role sequence must follow the
+  argument, not the paper's paragraph order.
+- `title` — an **action title**: a complete sentence stating the takeaway, not a
+  topic label. Ghost-deck test: reading only the titles in order must retell the
+  whole argument; if it does not, fix the outline before building.
+- `bullets` — short phrases; every number in them must come from the source text
+  (you will verify this with the numbers audit in Phase 4).
+- `evidence` — paper location (figure/table/section/page); `build_deck.py` prints
+  it as a small citation line at the bottom of the slide itself, not only in the
+  side evidence map.
+- `notes` — speaker notes (transition, emphasis, backup detail), distinct from
+  the bullets.
+
+Put figures on the pages that argue with them; mark each figure `mode: "redraw"`
+(you have the data) or `mode: "cite"` (use the original image).
 
 Initialize the version workspace:
 
@@ -110,19 +124,26 @@ notes merely repeat the bullets** (`notes_distinct_from_bullets`). It writes
 per-slide master/layout/placeholder inheritance record.
 
 ### Phase 4 — Export and check
-Render a PDF preview with the office renderer, then verify deck and export:
+Extract the source material's text (e.g. `pdftotext` on the paper PDF, or the
+text file directly) to `/app/work/material.txt`, render a PDF preview with the
+office renderer, then verify deck, numbers, and export:
 
 ```bash
 python3 scripts/check_deck.py /app/output/deck.pptx \
-  --template-report template_report.json --min-font-pt 14 -o /app/output/deck_check.json
+  --template-report template_report.json --min-font-pt 14 \
+  --material /app/work/material.txt -o /app/output/deck_check.json
 python3 scripts/check_export.py --deck /app/output/deck.pptx \
   --pdf /app/output/deck.pdf -o /app/output/export_check.json
 ```
 
 `check_deck.py`: overflow estimate, fonts on theme, layouts from the template,
-font-size floor. `check_export.py`: PDF pages = slides, aspect unchanged, fonts
-embedded, no pictures lost, no blank text page. If a page broke, fix the
-outline and re-commit (so the fix is versioned too).
+font-size floor, and the **numbers audit** — every numeric token on each slide
+is looked up in the source text; unmatched tokens are listed per slide in
+`numbers_unmatched` (potential typo, memory-rounding, or fabrication). Review
+every unmatched number: fix it, re-locate the source and add it to `evidence`,
+or justify a derived value in the notes. `check_export.py`: PDF pages = slides,
+aspect unchanged, fonts embedded, no pictures lost, no blank text page. If a
+page broke, fix the outline and re-commit (so the fix is versioned too).
 
 ### Phase 5 — Iterate and roll back
 For each round, commit a new version. To undo a bad edit:
@@ -184,9 +205,11 @@ declares. When no contract is declared, use:
   (per-slide diff covers title/claim/bullets/notes/figures/evidence).
 - `scripts/inspect_template.py <template.pptx> -o template_report.json`
 - `scripts/build_deck.py --outline <json> --template <template.pptx|blank> --output <deck.pptx> --work-dir <dir>`
-  (proportional figure insertion; also writes `deck.layout_map.json` and flags
-  notes that repeat bullets)
-- `scripts/check_deck.py <deck.pptx> --template-report template_report.json --min-font-pt 14 -o deck_check.json`
+  (proportional figure insertion; per-slide citation line rendered on the slide;
+  role sequence and ghost-deck titles recorded in the summary; flags notes that
+  repeat bullets)
+- `scripts/check_deck.py <deck.pptx> --template-report template_report.json --min-font-pt 14 [--material material.txt] -o deck_check.json`
+  (`--material` enables the numbers audit: unmatched slide numbers listed per slide)
 - `scripts/check_export.py --deck <deck.pptx> --pdf <deck.pdf> -o export_check.json`
 - Dependencies: `python-pptx` (`pip install python-pptx` if missing).
 

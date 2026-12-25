@@ -9,10 +9,14 @@ applied to one template:
   - the fonts actually used are a small, expected set;
   - figure references in text are numbered consistently;
   - a rough text-overflow estimate flags frames whose text likely exceeds the
-    placeholder area (heuristic, labelled as an estimate).
+    placeholder area (heuristic, labelled as an estimate);
+  - with --material: a numbers audit — every numeric token on each slide is
+    looked up in the source text, and unmatched tokens (potential typos,
+    memory-rounding, or fabrication) are listed per slide for review.
 
 Usage:
     check_deck.py <deck.pptx> -o deck_check.json
+    check_deck.py <deck.pptx> --material material.txt -o deck_check.json
 
 Dependencies: python-pptx. Deterministic.
 """
@@ -24,9 +28,53 @@ from pathlib import Path
 from pptx import Presentation
 from pptx.util import Emu
 
-SCRIPT_VERSION = "2.0.0"
+SCRIPT_VERSION = "2.1.0"
 
 FIG_RE = re.compile(r"Fig\.?\s*(\d+)", re.IGNORECASE)
+NUM_RE = re.compile(r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)(?:\s*(%|percent))?(?![\w.%])",
+                    re.IGNORECASE)
+
+
+def _num_key(value, pct):
+    return (round(value, 4), bool(pct))
+
+
+def _scan_numbers(text):
+    """Extract numeric tokens: [(raw, key)]."""
+    out = []
+    for m in NUM_RE.finditer(text):
+        raw = m.group(1)
+        pct = bool(m.group(2))
+        try:
+            value = float(raw.replace(",", ""))
+        except ValueError:
+            continue
+        out.append((m.group(0).strip(), _num_key(value, pct)))
+    return out
+
+
+def numbers_audit(slide_texts, material_text):
+    """Check that every number shown on a slide appears in the source text.
+
+    Matching normalizes thousands separators and a "%" suffix. The check is
+    informational: unmatched tokens are surfaced with slide and context so the
+    author can fix a typo, re-locate the source, or justify a derived value —
+    never silently accepted and never assumed wrong.
+    """
+    src_keys = {k for _, k in _scan_numbers(material_text)}
+    src_digits = re.sub(r"[^\d.]", "", material_text)
+    findings = []
+    for idx, text in enumerate(slide_texts, 1):
+        for raw, key in _scan_numbers(text):
+            digits = re.sub(r"[^\d.]", "", raw)
+            if key in src_keys or (digits and digits in src_digits):
+                continue
+            ctx = text
+            pos = text.find(raw)
+            if pos >= 0:
+                ctx = text[max(0, pos - 40):pos + len(raw) + 40].replace("\n", " ")
+            findings.append({"slide": idx, "token": raw, "context": ctx.strip()})
+    return findings
 
 
 def inch(v):
@@ -77,7 +125,7 @@ def est_overflow(shape, min_font_pt=14):
             "font_size_pt": font_size}
 
 
-def check(path, template_report=None, min_font_pt=0):
+def check(path, template_report=None, min_font_pt=0, material_text=None):
     prs = Presentation(str(path))
     slides = list(prs.slides)
     checks = []
@@ -168,11 +216,21 @@ def check(path, template_report=None, min_font_pt=0):
     add("overflow_estimate", "0 flagged", len(overflows), len(overflows) == 0,
         "heuristic char-count estimate, not a rendered check")
 
+    unmatched_numbers = []
+    if material_text is not None:
+        unmatched_numbers = numbers_audit([all_text(s) for s in slides], material_text)
+        add("numbers_traceable_to_source",
+            "informational — review unmatched", len(unmatched_numbers), True,
+            "unmatched tokens are listed in numbers_unmatched; fix a typo, "
+            "re-locate the source, or justify a derived value")
+
     all_pass = all(c["pass"] for c in checks)
     return {"file": str(path), "script_version": SCRIPT_VERSION, "checks": checks,
             "overflows": overflows, "fonts": sorted(fonts),
             "font_sizes_used": sorted(set(font_sizes)),
-            "figure_refs": sorted(figure_refs), "all_pass": all_pass}
+            "figure_refs": sorted(figure_refs),
+            "numbers_unmatched": unmatched_numbers,
+            "all_pass": all_pass}
 
 
 def main():
@@ -182,12 +240,18 @@ def main():
                     help="template_report.json from inspect_template.py for theme checks")
     ap.add_argument("--min-font-pt", type=float, default=0,
                     help="minimum allowed font size in pt (0 = skip)")
+    ap.add_argument("--material", default="",
+                    help="path to the extracted source-material text; enables the "
+                         "numbers audit (informational)")
     ap.add_argument("-o", "--out", default="deck_check.json")
     args = ap.parse_args()
     trep = None
     if args.template_report and Path(args.template_report).exists():
         trep = json.loads(Path(args.template_report).read_text(encoding="utf-8"))
-    rep = check(args.deck, trep, args.min_font_pt)
+    mtext = None
+    if args.material and Path(args.material).exists():
+        mtext = Path(args.material).read_text(encoding="utf-8", errors="replace")
+    rep = check(args.deck, trep, args.min_font_pt, mtext)
     Path(args.out).write_text(json.dumps(rep, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(rep, ensure_ascii=False, indent=2))
 

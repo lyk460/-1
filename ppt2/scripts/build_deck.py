@@ -22,9 +22,46 @@ import sys
 from pathlib import Path
 
 from pptx import Presentation
-from pptx.util import Pt, Emu
+from pptx.util import Pt, Emu, Inches
+from pptx.dml.color import RGBColor
 
-SCRIPT_VERSION = "2.0.0"
+SCRIPT_VERSION = "2.1.0"
+
+
+def _citation_text(evidence):
+    """Render the per-slide source citation from the outline evidence list."""
+    parts = []
+    for ev in evidence or []:
+        kind = str(ev.get("kind", "")).strip()
+        ref = str(ev.get("ref", "")).strip()
+        loc = str(ev.get("location", "")).strip()
+        bit = " ".join(x for x in (kind, ref) if x)
+        if loc:
+            bit = f"{bit} ({loc})" if bit else loc
+        if bit:
+            parts.append(bit)
+    return "Source: " + "; ".join(parts) if parts else ""
+
+
+def _add_citation(slide, prs, text):
+    """Small muted citation line at the bottom margin of the slide.
+
+    Every borrowed figure/number carries an in-slide citation, not only an
+    entry in the side evidence_map.json.
+    """
+    if not text:
+        return False
+    box_w = prs.slide_width - Inches(1.0)
+    box = slide.shapes.add_textbox(Inches(0.5), prs.slide_height - Inches(0.32),
+                                   box_w, Inches(0.25))
+    tf = box.text_frame
+    tf.word_wrap = True
+    p = tf.paragraphs[0]
+    run = p.add_run()
+    run.text = text
+    run.font.size = Pt(8)
+    run.font.color.rgb = RGBColor(0x80, 0x80, 0x80)
+    return True
 
 
 def _first_placeholder(slide, idx):
@@ -199,12 +236,17 @@ def build(outline, template_path, output_path, work_dir="."):
             except Exception:  # noqa: BLE001
                 exceptions.append({"slide": s.get("id", ""), "error": "notes could not be written"})
 
+        citation = _citation_text(s.get("evidence"))
+        has_citation = _add_citation(slide, prs, citation)
+
         layout_map.append({
             "slide": i + 1, "id": s.get("id", ""), "title": title,
+            "role": s.get("role"),
             "layout_index": layout_index.get(id(layout)),
             "layout_name": layout.name,
             "master_name": layout.slide_master.name if hasattr(layout.slide_master, "name") else None,
             "placeholders_filled": filled, "pictures": n_pictures,
+            "citation": citation if has_citation else "",
         })
 
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
@@ -232,16 +274,26 @@ def build(outline, template_path, output_path, work_dir="."):
             # speaker notes must not just repeat the slide text
             if bullet_txt and notes_txt.strip(" .") == bullet_txt.strip(" ."):
                 notes_echo.append(s.get("id", f"slide{idx_s+1}"))
+    slide_limit = constraints.get("slide_count_max")
+    roles = [s.get("role") for s in slides]
+    titles = [str(s.get("title", s.get("claim", ""))).strip() for s in slides]
     summary = {"case_id": outline.get("case_id", ""), "script_version": SCRIPT_VERSION,
                "slide_count_declared": len(slides), "slide_count_actual": n_slides,
                "slides_with_notes": notes_count,
                "slides_with_evidence": sum(1 for s in slides if s.get("evidence")),
+               "slides_with_citation": sum(1 for m in layout_map if m.get("citation")),
                "pictures_inserted": sum(m["pictures"] for m in layout_map),
                "notes_echoing_bullets": notes_echo,
+               "roles": roles,
+               "role_sequence": [r for r in roles if r],
+               "ghost_deck_titles": titles,  # read titles alone: they must tell the argument
+               "slide_count_max": slide_limit,
                "checks": {
                    "slide_count_matches": n_slides == len(slides),
+                   "within_slide_limit": (slide_limit is None) or (len(slides) <= int(slide_limit)),
                    "notes_present": notes_count == len([s for s in slides if s.get("notes")]),
                    "notes_distinct_from_bullets": not notes_echo,
+                   "roles_declared": sum(1 for r in roles if r) == len(slides),
                    "editable": True,
                },
                "exceptions": exceptions}

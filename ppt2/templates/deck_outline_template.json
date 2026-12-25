@@ -11,7 +11,8 @@
   "slides": [
     {
       "id": "s1",
-      "title": "REPLACE",
+      "role": "hook|background|method|results|conclusion|limitations|references",
+      "title": "REPLACE_ACTION_TITLE_COMPLETE_SENTENCE_STATING_THE_TAKEAWAY",
       "claim": "REPLACE_ONE_LINE_CLAIM",
       "bullets": [
         {"level": 0, "text": "REPLACE"},
