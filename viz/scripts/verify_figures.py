@@ -29,6 +29,13 @@ from pathlib import Path
 
 import numpy as np
 
+# Force UTF-8 output: captions it echoes may carry non-ASCII marks (×, ±, R²).
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:  # noqa: BLE001
+    pass
+
 SCRIPT_VERSION = "1.0.0"
 TOL = 5e-4  # matches the 4-decimal rounding in visualize.py
 

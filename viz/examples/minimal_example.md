@@ -66,9 +66,11 @@ python3 scripts/verify_figures.py --plan visualization_plan.json --work-dir /app
 - Bar chart: y-axis `Value (a.u.)`, baseline at 0, mean ± SD error bars with the
   definition in the caption, colorblind-safe palette, and significance brackets
   (`***` / `*`) from one-way ANOVA + Tukey HSD.
-- Caption (standalone): "n per group: A=8, B=8, C=8. Bars show mean ± SD.
-  one-way ANOVA: p<0.0001. Significant pairs: A vs B (***), A vs C (*), B vs C
-  (***). Source: synthetic groups."
+- Caption (standalone): "n per group: A=8, B=8, C=8. Bars show mean ± SD. Points
+  are the 24 raw observations. one-way ANOVA: p<0.0001. Significant pairs: A vs B
+  (***), A vs C (*), B vs C (***). Source: synthetic groups."
+  (Box/violin/histogram/scatter/heatmap captions additionally state the box-whisker
+  rule, bin count and width, the OLS slope and R², or the diverging color scale.)
 - `result.json` carries `case_id`, `figures` (type, n per group, means, error-bar
   definition, overall test, significant pairs, grayscale check, caption, file
   paths), `data_quality` (missing/duplicates/outliers + handling), `provenance`

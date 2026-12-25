@@ -8,7 +8,8 @@ PNG preview, and writes result.json / report.md / provenance.json so every visua
 element can be traced back to the source data.
 
 Dependencies: numpy, scipy, matplotlib (scientific-python). Stdlib sqlite3/csv.
-Deterministic: no random sampling; stable group ordering.
+Deterministic: no unseeded randomness; point-overlay jitter uses a fixed seed;
+stable group ordering.
 """
 import argparse
 import csv
@@ -17,15 +18,25 @@ import hashlib
 import json
 import math
 import sqlite3
+import sys
 from pathlib import Path
+
+# Captions carry non-ASCII marks (×, ±, R², CJK); force UTF-8 stdout so the
+# result JSON prints cleanly even on a GBK locale console.
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:  # noqa: BLE001
+    pass
 
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.colors as mcolors
 from scipy import stats
 
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.1.0"
 
 # Colorblind-safe + grayscale-distinguishable categorical palette (Okabe-Ito).
 PALETTE = ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9",
@@ -120,6 +131,54 @@ def grayscale_check(n_colors):
         if gap < 0.1:
             ok = False
     return {"grayscale_ok": ok, "luminance_gaps": pairs}
+
+
+_STRIP_SEED = 20260723  # fixed seed: jitter is deterministic across reruns
+_STRIP_MAX = 2000       # cap points per group; subsample deterministically above it
+
+
+def _strip_points(ax, groups, positions, color="#222222", alpha=0.45):
+    """Overlay raw observations with deterministic seeded jitter.
+
+    Aggregates must not hide the distribution: every plotted point is a real
+    row. Seeded RNG keeps the figure byte-stable across reruns; groups larger
+    than _STRIP_MAX are subsampled deterministically and the fact is reported
+    by the caller in the caption info.
+    """
+    rng = np.random.default_rng(_STRIP_SEED)
+    shown = 0
+    subsampled = False
+    for pos, vals in zip(positions, groups):
+        vals = [v for v in vals if v is not None]
+        if not vals:
+            continue
+        if len(vals) > _STRIP_MAX:
+            idx = np.sort(rng.choice(len(vals), _STRIP_MAX, replace=False))
+            vals = [vals[i] for i in idx]
+            subsampled = True
+        jitter = rng.uniform(-0.09, 0.09, size=len(vals))
+        ax.scatter(np.full(len(vals), float(pos)) + jitter, vals,
+                   s=4, color=color, alpha=alpha, edgecolor="none", zorder=3)
+        shown += len(vals)
+    return shown, subsampled
+
+
+def _fit_ols(ax, xs, ys, color):
+    """Draw an OLS regression line; return slope/intercept/R² or None."""
+    if len(xs) < 3:
+        return None
+    xa = np.asarray(xs, dtype=float)
+    ya = np.asarray(ys, dtype=float)
+    slope, intercept = np.polyfit(xa, ya, 1)
+    xline = np.linspace(xa.min(), xa.max(), 50)
+    ax.plot(xline, slope * xline + intercept, color=color, linewidth=1.0,
+            linestyle="--", alpha=0.9, zorder=4)
+    yhat = slope * xa + intercept
+    ss_res = float(np.sum((ya - yhat) ** 2))
+    ss_tot = float(np.sum((ya - ya.mean()) ** 2))
+    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
+    return {"slope": round(float(slope), 4), "intercept": round(float(intercept), 4),
+            "r_squared": round(r2, 4)}
 
 
 def fmt_p(p):
@@ -312,6 +371,11 @@ def plot_bar(fig, ax, ca, spec):
                   yerr=errs, capsize=2.5, color=PALETTE[:len(cats)],
                   edgecolor="black", linewidth=0.5, error_kw={"linewidth": 0.7})
     ax.set_ylim(0, None)  # no truncated baseline for bars
+    points_shown = 0
+    points_subsampled = False
+    if spec.get("show_points", True):  # raw observations over the aggregates
+        points_shown, points_subsampled = _strip_points(
+            ax, groups, list(range(len(cats))))
     _setup_axes(ax, spec, x, y)
     rotated = False
     if len(cats) > 8:  # too many categories: rotate instead of cramming
@@ -327,6 +391,7 @@ def plot_bar(fig, ax, ca, spec):
             "errorbar": err_label(errtype), "overall_test": overall,
             "significant_pairs": [p for p in pairs if p["p"] is not None and p["p"] < 0.05],
             "annotate": annotate, "labels_rotated": rotated,
+            "points_shown": points_shown, "points_subsampled": points_subsampled,
             "grayscale": grayscale_check(len(cats))}
 
 
@@ -373,12 +438,18 @@ def plot_box(fig, ax, ca, spec):
     for patch, c in zip(bp["boxes"], PALETTE[:len(cats)]):
         patch.set_facecolor(c)
         patch.set_alpha(0.7)
+    points_shown = 0
+    points_subsampled = False
+    if spec.get("show_points", True):  # raw observations over the boxes
+        points_shown, points_subsampled = _strip_points(
+            ax, data, list(range(1, len(cats) + 1)))
     _setup_axes(ax, spec, x, y)
     overall, pairs = group_significance(data, cats)
     return {"type": "box", "groups": cats,
             "n_per_group": {c: len(g) for c, g in zip(cats, data)},
             "overall_test": overall,
             "significant_pairs": [p for p in pairs if p["p"] is not None and p["p"] < 0.05],
+            "points_shown": points_shown, "points_subsampled": points_subsampled,
             "grayscale": grayscale_check(len(cats))}
 
 
@@ -392,18 +463,26 @@ def plot_violin(fig, ax, ca, spec):
     for pc, c in zip(parts["bodies"], PALETTE[:len(cats)]):
         pc.set_facecolor(c)
         pc.set_alpha(0.6)
+    points_shown = 0
+    points_subsampled = False
+    if spec.get("show_points", True):  # raw observations over the violins
+        points_shown, points_subsampled = _strip_points(
+            ax, data, list(range(1, len(cats) + 1)))
     ax.set_xticks(range(1, len(cats) + 1))
     ax.set_xticklabels(cats)
     _setup_axes(ax, spec, x, y)
     return {"type": "violin", "groups": cats,
-            "n_per_group": {c: len(g) for c, g in zip(cats, data)}}
+            "n_per_group": {c: len(g) for c, g in zip(cats, data)},
+            "points_shown": points_shown, "points_subsampled": points_subsampled}
 
 
 def plot_scatter(fig, ax, ca, spec):
     x, y, hue = spec.get("x"), spec.get("y"), spec.get("hue")
+    want_fit = spec.get("fit", True)
     xs = [try_float(v) for v in ca[x]]
     ys = [try_float(v) for v in ca[y]]
     pts = [(a, b) for a, b in zip(xs, ys) if a is not None and b is not None]
+    fits = {}
     if hue:
         cats = sorted({str(v).strip() for v in ca[hue] if str(v).strip() != ""})
         for i, c in enumerate(cats):
@@ -413,16 +492,27 @@ def plot_scatter(fig, ax, ca, spec):
                   and str(h).strip() == c and b is not None]
             ax.scatter(px, py, s=10, color=PALETTE[i % len(PALETTE)],
                        label=c, alpha=0.8, edgecolor="none")
+            if want_fit:  # per-group OLS trend line in the group color
+                f = _fit_ols(ax, px, py, PALETTE[i % len(PALETTE)])
+                if f:
+                    fits[c] = f
         ax.legend(title=hue, frameon=False)
     else:
         ax.scatter([a for a, b in pts], [b for a, b in pts], s=10,
                    color=PALETTE[0], alpha=0.8, edgecolor="none")
+        if want_fit:
+            f = _fit_ols(ax, [a for a, b in pts], [b for a, b in pts], "#222222")
+            if f:
+                fits["overall"] = f
     _setup_axes(ax, spec, x, y)
+    r2_overall = None
     if x is not None and y is not None:
         r, p = stats.pearsonr([a for a, b in pts], [b for a, b in pts])
-        ax.text(0.03, 0.97, f"Pearson r={r:.2f}, {fmt_p(p)}",
+        r2_overall = round(r * r, 4)
+        ax.text(0.03, 0.97, f"Pearson r={r:.2f}, R\u00b2={r2_overall:.2f}, {fmt_p(p)}",
                 transform=ax.transAxes, va="top", ha="left", fontsize=7)
-    return {"type": "scatter", "n_points": len(pts)}
+    return {"type": "scatter", "n_points": len(pts),
+            "pearson_r2": r2_overall, "ols_fit": fits}
 
 
 def plot_line(fig, ax, ca, spec):
@@ -455,11 +545,15 @@ def plot_hist(fig, ax, ca, spec):
     x = spec.get("x")
     vals = [try_float(v) for v in ca[x]]
     vals = [v for v in vals if v is not None]
-    ax.hist(vals, bins=spec.get("bins", 20), color=PALETTE[0], alpha=0.8,
-            edgecolor="black", linewidth=0.4)
+    bins = int(spec.get("bins", 20))
+    counts, edges, _ = ax.hist(vals, bins=bins, color=PALETTE[0], alpha=0.8,
+                               edgecolor="black", linewidth=0.4)
     _setup_axes(ax, spec, x, None)
     ax.set_ylabel("Count")
-    return {"type": "histogram", "n": len(vals)}
+    # record the binning rule: a histogram's shape depends on it
+    return {"type": "histogram", "n": len(vals), "bins": bins,
+            "bin_width": round(float(edges[1] - edges[0]), 4) if len(edges) > 1 else None,
+            "range": [round(float(edges[0]), 4), round(float(edges[-1]), 4)]}
 
 
 def plot_heatmap(fig, ax, ca, spec):
@@ -468,7 +562,10 @@ def plot_heatmap(fig, ax, ca, spec):
     mat = np.array([[try_float(v) for v in ca[c]] for c in cols], dtype=float).T
     mat = mat[~np.isnan(mat).any(axis=1)]
     cm = np.corrcoef(mat, rowvar=False)
-    im = ax.imshow(cm, cmap="viridis", vmin=-1, vmax=1)
+    # Correlations are diverging data: a diverging map centered at 0 keeps the
+    # sign readable; a sequential map (e.g. viridis) would not.
+    norm = mcolors.TwoSlopeNorm(vmin=-1, vcenter=0, vmax=1)
+    im = ax.imshow(cm, cmap="RdBu_r", norm=norm)
     ax.set_xticks(range(len(cols)))
     ax.set_yticks(range(len(cols)))
     ax.set_xticklabels(cols, rotation=45, ha="right")
@@ -476,8 +573,11 @@ def plot_heatmap(fig, ax, ca, spec):
     fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="Pearson r")
     for i in range(len(cols)):
         for j in range(len(cols)):
-            ax.text(j, i, f"{cm[i, j]:.2f}", ha="center", va="center", fontsize=5)
-    return {"type": "heatmap", "columns": cols}
+            # switch annotation color where the diverging background gets dark
+            txt_color = "white" if abs(cm[i, j]) >= 0.6 else "black"
+            ax.text(j, i, f"{cm[i, j]:.2f}", ha="center", va="center",
+                    fontsize=5, color=txt_color)
+    return {"type": "heatmap", "columns": cols, "scale": "diverging (RdBu_r, center 0)"}
 
 
 def _is_numeric(vals):
@@ -609,6 +709,9 @@ BUILDERS = {
     "bar": plot_bar, "box": plot_box, "violin": plot_violin,
     "scatter": plot_scatter, "line": plot_line, "histogram": plot_hist,
     "heatmap": plot_heatmap,
+    # common aliases an agent may write
+    "hist": plot_hist, "boxplot": plot_box, "barplot": plot_bar,
+    "corr": plot_heatmap, "correlation": plot_heatmap,
 }
 
 
@@ -624,6 +727,15 @@ def build_caption(spec, info):
             lines.append(f"n per group: {n}.")
         if t == "bar" and err:
             lines.append(f"Bars show mean ± {err}.")
+        if t == "box":
+            lines.append("Box shows median and IQR; whiskers extend to 1.5×IQR.")
+        if t == "violin":
+            lines.append("Violin shows the kernel density estimate; inner mark is the median.")
+        if info.get("points_shown"):
+            note = f"Points are the {info['points_shown']} raw observations"
+            if info.get("points_subsampled"):
+                note += " (deterministically subsampled)"
+            lines.append(note + ".")
         ot = info.get("overall_test")
         if ot:
             lines.append(f"{ot['method']}: {fmt_p(ot['p'])}.")
@@ -633,10 +745,21 @@ def build_caption(spec, info):
                 f"{p['pair'][0]} vs {p['pair'][1]} ({stars(p['p'])})" for p in sp) + ".")
     elif t == "scatter":
         lines.append(f"n = {info.get('n_points')} points.")
+        fit = (info.get("ols_fit") or {}).get("overall")
+        if fit:
+            lines.append(f"OLS fit: slope={fit['slope']}, R²={fit['r_squared']}.")
+        elif info.get("pearson_r2") is not None:
+            lines.append(f"Pearson R²={info['pearson_r2']}.")
     elif t == "line":
         lines.append(f"n = {info.get('n_points')} points.")
     elif t == "histogram":
         lines.append(f"n = {info.get('n')}.")
+        if info.get("bins"):
+            lines.append(f"Histogram: {info['bins']} equal-width bins"
+                         + (f" (width {info['bin_width']})" if info.get("bin_width") else "") + ".")
+    elif t == "heatmap":
+        if info.get("scale"):
+            lines.append(f"Color scale: {info['scale']}.")
     if spec.get("source"):
         lines.append(f"Source: {spec['source']}.")
     return " ".join(lines)

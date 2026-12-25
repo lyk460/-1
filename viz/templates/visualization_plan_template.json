@@ -19,6 +19,8 @@
       "xunit": "",
       "yunit": "REPLACE_UNIT",
       "errorbar": "sd",
+      "show_points": true,
+      "fit": true,
       "log_x": false,
       "log_y": false,
       "source": "REPLACE_DATASET_NAME"
