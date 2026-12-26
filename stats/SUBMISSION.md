@@ -44,3 +44,7 @@
 - **域单位均值差 + CI 决策**（v3 新增）：两组样例实测报 `mean difference (A-B) = -5.5, 95% CI [-7.73, -3.27]（outcome units）`，解释给出「CI 不含 0 → 方向明确」；非显著样例给出「CI 跨 0 且宽 → 检验力不足、无法下结论」。
 - **报告回填与复核**：`report.md` 含每组 n/mean/SD 与全部检验数字；`verify_stats.py` 对分组与回归产物全过；把 p 篡改为 1.7 后正确判出 `p_values_in_range` 与 `holm_ge_raw` 两项失败。
 - **可复现**：无随机性、稳定行序、输入哈希 + 命令与 Python 版本记录，可复跑出同一组数字。
+- **确定性列解析（v5）**：UCI 形态无表头 `.data`（数值型 class 1/2/3）+ task.md 含「按 class 分组」→ 分组列经低基数整数线索正确判为 col_1、目标列不误选、6 个数值列全部按组分析（ANOVA）；case.json 显式 `group_by` 直接命中；「分组列永不为目标」守卫在 case 键与 task 线索冲突时清空 target。
+- **契约归一与根层填充（v5）**：list 形态契约 9/9 字段全部以真实值落根（sources/change_records/cleaned_table/figures/outlier_scan/variance_homogeneity…）；JSON-Schema 形态（properties+required）同样归一填充；未产出字段进 `unpopulated` + `uncertainty` 如实具名；与既有根键冲突的字段保留至 `contract_field_values` 不覆盖。
+- **脏输入健壮（v5）**：无表头 `.data` 首行不丢（合成 col_N 列名）、GBK 编码 + 分号分隔正确解析（组均值 A≈5.5/B≈7.0 与生成参数一致）、前导小数值 `.28` 解析正常、重复行号逐个落盘（含随机碰撞出的真实重复）。
+- **图表与图表选择（v5）**：分组分析自动产 4 张箱线图并回填 `figures`/`chart_choice` 至根层与契约字段。

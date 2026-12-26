@@ -23,6 +23,7 @@ import datetime
 import hashlib
 import json
 import math
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -30,7 +31,279 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
-SCRIPT_VERSION = "2.0.0"
+SCRIPT_VERSION = "3.0.0"
+
+# ---------------------------------------------------------------------------
+# column name normalization + resolution (case keys -> task.md -> data hints)
+# ---------------------------------------------------------------------------
+
+def norm_key(s):
+    """Normalize a column name for matching: lowercase, collapse _/space/-."""
+    return "".join(ch for ch in str(s).lower() if ch.isalnum())
+
+
+def match_column(name, cols):
+    """Find the data column matching `name` by normalized key; None if none."""
+    n = norm_key(name)
+    for c in cols:
+        if norm_key(c) == n:
+            return c
+    return None
+
+
+_TARGET_KEYS = ("target", "target_column", "value_key", "y", "outcome", "y_key")
+_GROUP_KEYS = ("group_by", "group_key", "group", "by", "factor", "group_column")
+_GROUP_CUE_RE = None  # lazily built
+
+
+def _group_cue_re():
+    global _GROUP_CUE_RE
+    if _GROUP_CUE_RE is None:
+        _GROUP_CUE_RE = re.compile(
+            r"(?:按|按照|以)\s*([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff ]{0,30}?)\s*(?:分组|分类)"
+            r"|group(?:ed)?\s+by\s+([A-Za-z_][\w ]{0,30})"
+            r"|by\s+([A-Za-z_][\w ]{0,30})\s+group", re.IGNORECASE)
+    return _GROUP_CUE_RE
+
+
+def _low_cardinality_numeric(col_vals):
+    """Distinct integer-like values in [2, 10] -> plausible encoded grouping."""
+    vals = [try_float(v) for v in col_vals]
+    vals = [v for v in vals if v is not None]
+    if len(vals) < 4:
+        return False
+    distinct = sorted(set(vals))
+    if not (2 <= len(distinct) <= 10):
+        return False
+    return all(abs(v - round(v)) < 1e-9 for v in distinct)
+
+
+def resolve_columns(plan, case, task_text, cols, rows):
+    """Resolve (target_col, group_col) deterministically and record the source.
+
+    Priority: plan explicit > case.json explicit keys > task.md grouping cue /
+    column mention order > low-cardinality numeric grouping (only with a
+    grouping cue) > univariate. The grouping column NEVER becomes the target.
+    """
+    ca = column_arrays(cols, rows)
+    resolution = {"target": None, "group": None, "candidates": [], "source": {}}
+
+    target = plan.get("target_col")
+    if target:
+        resolution["target"] = target
+        resolution["source"]["target"] = "plan"
+    group = plan.get("group_col")
+    if group:
+        resolution["group"] = group
+        resolution["source"]["group"] = "plan"
+
+    case = case or {}
+    if not target:
+        for k in _TARGET_KEYS:
+            if case.get(k):
+                m = match_column(case[k], cols)
+                if m:
+                    resolution["target"] = m
+                    resolution["source"]["target"] = f"case.{k}"
+                    break
+    if not group:
+        for k in _GROUP_KEYS:
+            if case.get(k):
+                m = match_column(case[k], cols)
+                if m:
+                    resolution["group"] = m
+                    resolution["source"]["group"] = f"case.{k}"
+                    break
+
+    # task.md / task text: grouping cue, then mention order for the target
+    text = task_text or str(case.get("task") or "")
+    if text and not group:
+        for m in _group_cue_re().finditer(text):
+            for gname in m.groups():
+                if not gname:
+                    continue
+                mc = match_column(gname.strip(), cols)
+                if mc:
+                    resolution["group"] = mc
+                    resolution["source"]["group"] = "task_md_grouping_cue"
+                    break
+            if resolution["group"]:
+                break
+    if text:
+        mentions = [c for c in cols if c in text or norm_key(c) in norm_key(text)]
+        resolution["candidates"] = mentions
+        if not resolution["target"] and mentions:
+            numeric_mentions = [c for c in mentions
+                                if is_numeric_col(ca[c]) and c != resolution["group"]]
+            if numeric_mentions:
+                resolution["target"] = numeric_mentions[0]
+                resolution["source"]["target"] = "task_md_mention_order"
+
+    # low-cardinality numeric column as grouping, ONLY with a grouping cue
+    if not group and text and re.search(r"分组|group", text, re.IGNORECASE):
+        for c in cols:
+            if c != resolution["target"] and _low_cardinality_numeric(ca[c]):
+                resolution["group"] = c
+                resolution["source"]["group"] = "low_cardinality_numeric_with_cue"
+                break
+
+    # hard rule: the grouping column is never the target
+    if resolution["target"] and resolution["target"] == resolution["group"]:
+        resolution["target"] = None
+        resolution["source"]["target"] = "cleared_equals_group"
+
+    return resolution
+
+
+# ---------------------------------------------------------------------------
+# output contract normalization + root-level field fill
+# ---------------------------------------------------------------------------
+
+def normalize_contract(raw):
+    """Accept dict / list / JSON-Schema / JSON-string contract; return field list."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            return [raw] if raw.strip() else []
+    if isinstance(raw, list):
+        out = []
+        for item in raw:
+            if isinstance(item, str):
+                out.append(item)
+            elif isinstance(item, dict):
+                out.append(item.get("name") or item.get("field") or "")
+        return [f for f in out if f]
+    if isinstance(raw, dict):
+        if "properties" in raw:
+            req = raw.get("required") or []
+            return list(req) or list(raw["properties"].keys())
+        if "fields" in raw:
+            return normalize_contract(raw["fields"])
+        return list(raw.keys())
+    return []
+
+
+def build_contract_fields(fields, ctx):
+    """Fill every declared contract field with a REAL value from the run context.
+
+    ctx keys: data_path, data_sha256, change_records, figures, chart_choice,
+    cleaned_table, outlier_scan, duplicate_report, variance_homogeneity,
+    analyses, report_path, plan_path, uncertainty, exceptions, status, case_id.
+    Returns (values, unpopulated).
+    """
+    providers = {
+        "case_id": lambda: ctx.get("case_id"),
+        "status": lambda: ctx.get("status"),
+        "sources": lambda: ([{"path": ctx["data_path"], "sha256": ctx["data_sha256"]}]
+                            if ctx.get("data_path") else None),
+        "uncertainty": lambda: ctx.get("uncertainty") or [],
+        "exceptions": lambda: ctx.get("exceptions") or [],
+        "change_records": lambda: ctx.get("change_records") or [],
+        "figures": lambda: ctx.get("figures") or [],
+        "chart_choice": lambda: ctx.get("chart_choice"),
+        "cleaned_table": lambda: ctx.get("cleaned_table"),
+        "outlier_scan": lambda: ctx.get("outlier_scan"),
+        "duplicate_report": lambda: ctx.get("duplicate_report"),
+        "variance_homogeneity": lambda: ctx.get("variance_homogeneity"),
+        "analyses": lambda: ctx.get("analyses"),
+        "results_table": lambda: ctx.get("analyses"),
+        "analysis": lambda: ctx.get("analyses"),
+        "report": lambda: ctx.get("report_path"),
+        "report_md": lambda: ctx.get("report_path"),
+        "plan": lambda: ctx.get("plan_path"),
+        "data_quality": lambda: ctx.get("data_quality"),
+        "provenance": lambda: ctx.get("provenance"),
+    }
+    values, unpopulated = {}, []
+    for f in fields:
+        if f in providers:
+            v = providers[f]()
+            if v is not None:
+                values[f] = v
+            else:
+                unpopulated.append(f)
+        else:
+            unpopulated.append(f)
+    return values, unpopulated
+
+
+# ---------------------------------------------------------------------------
+# robust input loading (encoding, delimiter, headerless, sqlite table choice)
+# ---------------------------------------------------------------------------
+
+def _decode_text(raw_bytes):
+    """UTF-8 (with BOM) -> UTF-16 (BOM/NUL pattern) -> GB18030; record encoding."""
+    for enc in ("utf-8-sig", "utf-16"):
+        try:
+            return raw_bytes.decode(enc), enc
+        except (UnicodeDecodeError, UnicodeError):
+            pass
+    try:
+        return raw_bytes.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        return raw_bytes.decode("gb18030", errors="replace"), "gb18030"
+
+
+def _guess_delimiter(lines):
+    """Pick the delimiter with the most consistent column count (>1)."""
+    best, best_score = ",", 0
+    for d in (",", ";", "\t", "|"):
+        counts = [len(line.split(d)) for line in lines[:10] if line.strip()]
+        if counts and min(counts) > 1 and len(set(counts)) == 1:
+            score = min(counts)
+            if score > best_score:
+                best, best_score = d, score
+    return best
+
+
+def _row_is_numeric(row):
+    vals = [c for c in row if str(c).strip()]
+    if not vals:
+        return False
+    numeric = sum(1 for c in vals if try_float(c) is not None)
+    return numeric >= 0.8 * len(vals)
+
+
+def load_data(cfg, work_dir: Path):
+    kind = (cfg.get("kind") or "csv").lower()
+    path = work_dir / cfg["path"]
+    if kind in ("sqlite", "db", "sqlite3"):
+        conn = sqlite3.connect(str(path))
+        cur = conn.cursor()
+        tables = [r[0] for r in cur.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()]
+        table = cfg.get("table")
+        if table not in tables:
+            # skip notes/metadata/provenance side tables when a real one exists
+            real = [t for t in tables
+                    if not re.search(r"notes|metadata|provenance|readme", t, re.IGNORECASE)]
+            table = real[0] if real else (tables[0] if tables else None)
+        if table is None:
+            conn.close()
+            return [], [], None
+        rows = cur.execute(f'SELECT * FROM "{table}"').fetchall()
+        cols = [d[0] for d in cur.description]
+        conn.close()
+        return cols, [list(r) for r in rows], table
+
+    text, _enc = _decode_text(path.read_bytes())
+    lines = text.splitlines()
+    if not lines:
+        return [], [], None
+    delim = cfg.get("delimiter") or _guess_delimiter(lines)
+    reader = csv.reader(lines, delimiter=delim)
+    raw = [r for r in reader]
+    if not raw:
+        return [], [], None
+    # headerless data (e.g. UCI .data): first row numeric like the rest
+    if _row_is_numeric(raw[0]) and len(raw) > 1 and _row_is_numeric(raw[1]):
+        cols = [f"col_{i + 1}" for i in range(len(raw[0]))]
+        return cols, raw, None
+    cols = [c.strip() for c in raw[0]]
+    return cols, raw[1:], None
 
 try:  # Windows consoles default to GBK; never crash on CJK output
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -203,37 +476,6 @@ def outliers_iqr(x):
 # ---------------------------------------------------------------------------
 # data loading
 # ---------------------------------------------------------------------------
-
-def load_data(cfg, work_dir: Path):
-    kind = (cfg.get("kind") or "csv").lower()
-    path = work_dir / cfg["path"]
-    if kind in ("sqlite", "db", "sqlite3"):
-        conn = sqlite3.connect(str(path))
-        cur = conn.cursor()
-        tables = [r[0] for r in cur.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()]
-        table = cfg.get("table")
-        if table not in tables:
-            table = tables[0] if tables else None
-        if table is None:
-            conn.close()
-            return [], [], None
-        rows = cur.execute(f'SELECT * FROM "{table}"').fetchall()
-        cols = [d[0] for d in cur.description]
-        conn.close()
-        return cols, [list(r) for r in rows], table
-
-    text = path.read_text(encoding="utf-8", errors="replace")
-    if text.startswith("\ufeff"):
-        text = text[1:]
-    delim = cfg.get("delimiter") or ("," if "," in text.splitlines()[0] else "\t")
-    reader = csv.reader(text.splitlines(), delimiter=delim)
-    raw = [r for r in reader]
-    if not raw:
-        return [], [], None
-    cols = [c.strip() for c in raw[0]]
-    return cols, raw[1:], None
-
 
 def column_arrays(cols, rows):
     """Return dict: col -> list of raw string values."""
@@ -674,6 +916,10 @@ def _render_analysis_md(a, alpha):
 def main():
     ap = argparse.ArgumentParser(description="Statistical analysis engine")
     ap.add_argument("--plan", required=True)
+    ap.add_argument("--case", default="",
+                    help="case.json path: explicit column keys + output_contract")
+    ap.add_argument("--task-md", default="",
+                    help="task.md path: grouping cues and column mentions")
     ap.add_argument("--work-dir", default=".")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -707,10 +953,12 @@ def _run(args, out_dir: Path):
     # exact-duplicate detection and (by default) removal, both auditable
     seen = set()
     raw_dup = 0
-    for r in rows:
+    dup_indices = []
+    for i, r in enumerate(rows):
         key = tuple(r)
         if key in seen:
             raw_dup += 1
+            dup_indices.append(i)
         else:
             seen.add(key)
     if plan.get("dedup", True) and raw_dup > 0:
@@ -725,6 +973,23 @@ def _run(args, out_dir: Path):
 
     ca, numeric_cols = build_plan_columns(plan, cols, rows)
 
+    # deterministic column resolution: case.json explicit keys -> task text
+    # cues -> low-cardinality grouping; the plan's explicit choices win
+    case = {}
+    if getattr(args, "case", None):
+        try:
+            case = json.loads(Path(args.case).read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            case = {}
+    task_text = str(case.get("task") or "")
+    if getattr(args, "task_md", None):
+        try:
+            task_text += "\n" + Path(args.task_md).read_text(encoding="utf-8",
+                                                              errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+    resolution = resolve_columns(plan, case, task_text, cols, rows)
+
     alpha = float(plan.get("alpha", 0.05))
     dq = data_quality(cols, rows, numeric_cols)
     dq["n_rows"] = n_raw
@@ -733,8 +998,8 @@ def _run(args, out_dir: Path):
 
     analyses = []
     exceptions = []
-    group_col = plan.get("group_col")
-    target_col = plan.get("target_col")
+    group_col = plan.get("group_col") or resolution.get("group")
+    target_col = plan.get("target_col") or resolution.get("target")
     predictors = list(plan.get("predictors") or [])
 
     # guard: a continuous column must not be used as the grouping factor
@@ -822,15 +1087,91 @@ def _run(args, out_dir: Path):
             "alpha": alpha}
 
     status = "partial" if exceptions else "success"
+
+    # ---- contract-facing artifacts -------------------------------------
+    # variance homogeneity (first grouped analysis that computed Levene)
+    var_hom = None
+    for a in analyses:
+        if a.get("levene"):
+            var_hom = {"method": "Levene", **a["levene"],
+                       "equal_variance": a["levene"]["p"] > alpha}
+            break
+    # outlier scan per numeric column (IQR 1.5 flags, never removed)
+    outlier_scan = {}
+    for c in numeric_cols:
+        vals = [try_float(v) for v in ca[c]]
+        vals = [v for v in vals if v is not None]
+        if len(vals) >= 4:
+            q1, q3 = np.percentile(np.asarray(vals, dtype=float), [25, 75])
+            iqr = q3 - q1
+            lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+            idx = [i for i, v in enumerate(vals) if v < lo or v > hi]
+            if idx:
+                outlier_scan[c] = {"n_flagged": len(idx),
+                                   "row_indices": idx[:20],
+                                   "bounds": [round(float(lo), 4), round(float(hi), 4)]}
+    # cleaned table (post-dedup) written alongside the outputs
+    cleaned_rel = "cleaned_table.csv"
+    try:
+        with (out_dir / cleaned_rel).open("w", encoding="utf-8", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(cols)
+            w.writerows(rows)
+    except Exception:  # noqa: BLE001
+        cleaned_rel = None
+    change_records = []
+    if raw_dup:
+        change_records.append({"action": "dedup", "n_removed": raw_dup,
+                               "removed_row_indices": dup_indices[:50],
+                               "policy": "exact duplicates removed" if plan.get("dedup", True)
+                               else "exact duplicates kept (plan.dedup=false)"})
+    duplicate_report = {"n_duplicates": raw_dup,
+                        "duplicate_row_indices": dup_indices[:50],
+                        "removed": bool(plan.get("dedup", True))}
+
     result = {
-        "case_id": plan.get("case_id", ""),
+        "case_id": plan.get("case_id", "") or case.get("case_id", ""),
         "status": status,
         "data_quality": dq,
         "analyses": analyses,
         "provenance": prov,
         "uncertainty": exceptions,
         "exceptions": exceptions,
+        "column_resolution": resolution,
+        "sources": ([{"path": data_cfg.get("path"), "table": table,
+                      "sha256": prov["data"]["sha256"]}] if data_cfg.get("path") else []),
+        "change_records": change_records,
+        "cleaned_table": cleaned_rel,
+        "outlier_scan": outlier_scan,
+        "duplicate_report": duplicate_report,
+        "variance_homogeneity": var_hom,
     }
+
+    # fill every field the case's output_contract declares, at the ROOT level;
+    # a declared field that would overwrite an existing root key with a
+    # different value is moved aside instead (never silently lost)
+    contract_fields = normalize_contract(case.get("output_contract"))
+    if contract_fields:
+        ctx = dict(result)
+        ctx.update({"data_path": data_cfg.get("path"),
+                    "data_sha256": prov["data"]["sha256"],
+                    "figures": [], "chart_choice": None,
+                    "report_path": "report.md", "plan_path": args.plan})
+        values, unpopulated = build_contract_fields(contract_fields, ctx)
+        conflicts = []
+        for k, v in values.items():
+            if k in result and result[k] != v:
+                conflicts.append({"field": k, "kept": "existing root value"})
+                result.setdefault("contract_field_values", {})[k] = v
+            else:
+                result[k] = v
+        result["contract_fields"] = {"declared": contract_fields,
+                                     "populated": sorted(values.keys()),
+                                     "unpopulated": unpopulated,
+                                     "conflicts": conflicts}
+        if unpopulated:
+            result["uncertainty"] = result["uncertainty"] + [
+                f"contract field not produced by this run: {f}" for f in unpopulated]
 
     (out_dir / "analysis.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -855,6 +1196,8 @@ def _run(args, out_dir: Path):
     (out_dir / "report.md").write_text("\n".join(md), encoding="utf-8")
 
     # optional plots
+    figures = []
+    chart_choice = None
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -862,6 +1205,7 @@ def _run(args, out_dir: Path):
         plots_dir = out_dir / "plots"
         plots_dir.mkdir(exist_ok=True)
         if group_col and group_col in cols and numeric_cols and not group_col_blocked:
+            chart_choice = f"boxplot per numeric column by {group_col}"
             nc = [c for c in numeric_cols if c != group_col][:4]
             for c in nc:
                 plt.figure()
@@ -873,7 +1217,9 @@ def _run(args, out_dir: Path):
                 plt.title(f"{c} by {group_col}")
                 plt.savefig(plots_dir / f"box_{c}.png", dpi=90)
                 plt.close()
+                figures.append(f"plots/box_{c}.png")
         elif target_col and target_col in cols and predictors:
+            chart_choice = f"scatter {predictors[0]} vs {target_col}"
             plt.figure()
             x = [try_float(v) for v in ca[predictors[0]]]
             y = [try_float(v) for v in ca[target_col]]
@@ -881,8 +1227,26 @@ def _run(args, out_dir: Path):
             plt.xlabel(predictors[0]); plt.ylabel(target_col)
             plt.savefig(plots_dir / "scatter.png", dpi=90)
             plt.close()
+            figures.append("plots/scatter.png")
     except Exception as e:  # noqa: BLE001
         result["exceptions"].append(f"plots skipped: {e}")
+
+    # back-fill figure facts into the result (and any contract figures field)
+    if figures:
+        result["figures"] = figures
+        result["chart_choice"] = chart_choice
+        if result.get("contract_fields"):
+            declared = result["contract_fields"]["declared"]
+            for ff in ("figures", "chart_choice"):
+                if ff in declared:
+                    result["contract_fields"]["populated"] = sorted(
+                        set(result["contract_fields"]["populated"]) | {ff})
+                    result["contract_fields"]["unpopulated"] = [
+                        f for f in result["contract_fields"]["unpopulated"] if f != ff]
+                    result["uncertainty"] = [u for u in result["uncertainty"]
+                                             if not u.endswith(f": {ff}")]
+        (out_dir / "analysis.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

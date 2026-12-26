@@ -88,7 +88,7 @@ added later as exploratory.
 1. List every input file with size and SHA-256 hash.
 2. Read `/input/case.json`; record `case_id`, data source, and `output_contract`.
 3. **Read the `output_contract` now and write down every mandatory field name** (and
-   whether a rendered PDF/PNG preview is required). This is the Phase 9 delivery
+   whether a rendered PDF/PNG preview is required). This is the Phase 4 delivery
    checklist — a missing mandatory field loses points even if the statistics are
    correct.
 4. Copy inputs under `/app/work/raw/`; work only on copies.
@@ -109,76 +109,38 @@ added later as exploratory.
 3. Load the data. For SQLite, enumerate tables and columns (`PRAGMA table_info`);
    for CSV, sniff delimiter and read cells as text to preserve precision.
 
-### Phase 3 — Data quality
+### Phase 3 — Run the engine
 
-1. Count missing values per column; do not silently fill them.
-2. Detect outliers (1.5×IQR rule) and report them; keep them but state whether
-   they enter the analysis.
-3. Detect exact duplicate rows and remove them (record how many). Near-duplicates
-   are flagged, not silently merged.
-4. Record every cleaning decision in a change log.
+Write `analysis_plan.json` (data source, `group_col`/`target_col`/`predictors`,
+α, dedup) and run `analyze.py` (see *Using the bundled scripts*). The engine
+deterministically performs data quality (missingness, IQR outliers, exact
+duplicates with row indices), descriptive statistics (n/mean/SD/median/
+quartiles/skew/kurtosis per variable and group), assumption checks
+(Shapiro–Wilk, Levene), inference, effect sizes with 95% CIs, and writes a
+back-filled interpretation into `report.md`. Your job after the run is to
+review `column_resolution`, the warnings, and the interpretation — not to
+redo the arithmetic.
 
-### Phase 4 — Descriptive statistics
+The engine's decision rules (know them; you must defend the choice):
 
-For every numeric variable (overall, and per group when a group variable exists):
-n, mean, SD, median, min, max, Q1, Q3, skew, kurtosis — each with its unit.
+| Design | Rule |
+|---|---|
+| Two groups, numeric | both normal + equal var → Student t; normal + unequal var → Welch; non-normal → Mann–Whitney U |
+| ≥3 groups, numeric | normal + equal var → one-way ANOVA + Tukey HSD; otherwise → Kruskal–Wallis + Dunn-Bonferroni |
+| Two numeric variables | Pearson r (Fisher-z 95% CI); non-normal → Spearman ρ |
+| Two categorical variables | chi-square + Cramér's V (0.1/0.3/0.5); sparse-cell warning |
+| Numeric target vs predictors | per-predictor simple regression: slope, R², p, slope 95% CI |
+| Effect sizes | Cohen's d (0.2/0.5/0.8); η² (0.01/0.06/0.14) or ε²; r; Cramér's V; mean difference / slope with CIs |
+| Multiplicity | post-hoc pairs (Tukey/Dunn) AND the variable family per group set (Holm: `p_raw`, `p_holm`, `family_size`); no method-shopping |
+| Continuous-looking grouping column (>20 distinct numeric values) | refused as a factor; named in `exceptions`, `status: partial` |
 
-### Phase 5 — Assumption checks
+Interpretation discipline (the engine's wording follows this; keep it when
+you edit): statistically significant ≠ practically important; the CI is the
+range for the estimate, not for individuals; a non-significant result is "no
+evidence of a difference", never "no difference"; results from the plan are
+confirmatory, anything added after seeing the data is exploratory.
 
-For each group comparison:
-- Normality: Shapiro–Wilk per group (n ≥ 3).
-- Equal variance: Levene's test.
-
-Record the results; they drive the test choice in Phase 6.
-
-### Phase 6 — Inference (choose by design)
-
-- **Two groups, numeric outcome**:
-  - both normal + equal variance → Student's t-test;
-  - both normal + unequal variance → Welch's t-test;
-  - non-normal → Mann–Whitney U.
-- **Three or more groups, numeric outcome**:
-  - normal + equal variance → one-way ANOVA, then Tukey HSD post-hoc;
-  - otherwise → Kruskal–Wallis, then Dunn's test with Bonferroni.
-- **Two numeric variables** (association): Pearson r (with Fisher-z 95% CI);
-  if non-normal → Spearman ρ.
-- **Two categorical variables** (association): chi-square test of independence
-  with Cramér's V effect size (0.1 small / 0.3 medium / 0.5 large); report an
-  expected-count warning when any cell is sparse.
-- **One numeric target vs numeric predictors** (regression): simple linear
-  regression per predictor — slope, intercept, R², p, 95% CI for the slope.
-
-Apply multiple-comparison correction at two levels: post-hoc pairs (Tukey /
-Dunn-Bonferroni) AND the family of variables tested against the same groups
-(Holm-Bonferroni: each test carries `p_raw`, `p_holm`, `family_size`,
-`significant_after_holm`). Do not "shop" for significance by switching methods.
-
-A grouping column that looks continuous (> 20 distinct numeric values) is NOT
-used as a factor: the run reports it in `exceptions` with `status: partial`
-and asks for the correct grouping variable instead of computing garbage groups.
-
-### Phase 7 — Effect sizes and confidence intervals
-
-Report a design-matched effect size with its 95% CI:
-- Cohen's d for two-group mean differences (0.2 small / 0.5 medium / 0.8 large);
-- η² for ANOVA (0.01 / 0.06 / 0.14) or ε² for Kruskal–Wallis;
-- Pearson r as its own effect size;
-- Cramér's V for categorical association (0.1 small / 0.3 medium / 0.5 large);
-- mean differences and slopes with their CIs.
-
-### Phase 8 — Interpretation
-
-Translate each result into a sentence a researcher can act on:
-statistically significant or not (at the stated α), the estimated effect size and
-its direction, the CI (as a range for the estimate, not the range of individuals),
-and the remaining uncertainty. Distinguish statistical significance from
-practical importance. Flag assumptions that failed and what that implies.
-
-Say "no evidence of a difference", never "no difference", for a non-significant
-result. Mark results from the pre-registered plan as confirmatory; mark anything
-discovered after looking at the data as exploratory.
-
-### Phase 9 — Write outputs under `/app/output`
+### Phase 4 — Write outputs under `/app/output`
 
 - `result.json` — all fields from the case's `output_contract` (if present), plus
   `case_id`, `status`, `data_quality`, `analyses`, `provenance`, `uncertainty`,
@@ -189,17 +151,20 @@ discovered after looking at the data as exploratory.
 **Before delivering, re-check the Phase 1 contract checklist field by field.**
 Every mandatory `output_contract` field must be present in `result.json` with a
 real value (not `null`, not an empty placeholder). Add any missing field now;
-do not deliver a `result.json` that omits a mandatory field.
+do not deliver a `result.json` that omits a mandatory field. For a case with no
+declared contract, deliver the default root fields: `case_id`, `status`,
+`data_quality`, `analyses`, `provenance`, `uncertainty`, `exceptions`.
 - `report.md` — human-readable report with the numbers back-filled: per-group
   n/mean/SD/median/range, test statistic and p (plus Holm-adjusted p for a
   multi-variable family), effect size with CI, post-hoc counts, regression
   r/slope/R²/CI.
 - `analysis.json` — machine-readable full analysis.
 - `provenance.json` — input hashes, script version, α, command, Python version.
+- `cleaned_table.csv` — the post-dedup table the statistics came from.
 - `plots/` — boxplots (group comparisons) or scatter plots (regression), when
   matplotlib is available.
 
-### Phase 10 — Verify consistency (advisory)
+### Phase 5 — Verify consistency (advisory)
 
 ```bash
 python3 scripts/verify_stats.py --out-dir /app/output -o /app/output/verify_stats.json
@@ -209,25 +174,6 @@ Re-opens the outputs and checks: p-values in [0,1], every CI brackets its
 estimate, R² in [0,1], group n sums to n_total, Holm p ≥ raw p, and the report
 actually carries the analysis numbers. A failed check is evidence — fix the
 report, never the data.
-
-## Output contract
-
-The case's `output_contract` (from `/input/case.json`) is authoritative: read it
-in Phase 1 and fill **every** field it declares with a real value; re-check the
-checklist field by field before delivering in Phase 9. The default below is only
-for cases that declare no contract:
-
-```json
-{
-  "case_id": "…",
-  "status": "success | partial | failed",
-  "data_quality": {},
-  "analyses": [],
-  "provenance": {},
-  "uncertainty": [],
-  "exceptions": []
-}
-```
 
 ## Exception handling
 
@@ -261,6 +207,33 @@ readable `analysis_plan.json` (data source, group/target/predictors, α, dedup).
 The agent reads the case and dictionary, writes the plan, then runs:
 
 ```bash
-python3 scripts/analyze.py --plan analysis_plan.json --work-dir /app/work --out /app/output
+python3 scripts/analyze.py --plan analysis_plan.json \
+  --case /input/case.json --task-md /input/task.md \
+  --work-dir /app/work --out /app/output
 python3 scripts/verify_stats.py --out-dir /app/output -o /app/output/verify_stats.json
 ```
+
+Always pass `--case` and `--task-md` when they exist. The engine then:
+
+- **Resolves columns deterministically** (recorded in `column_resolution`):
+  the plan's explicit `group_col`/`target_col` win; otherwise case.json keys
+  (`target`/`target_column`/`value_key`, `group_by`/`group_key`/`group`), then
+  task text (a 分组/grouped-by cue names the grouping column; the first
+  numeric column the task mentions becomes the target), then a low-cardinality
+  integer column as grouping **only with a grouping cue**. The grouping column
+  is never used as the target. If nothing resolves, the run is descriptive.
+- **Fills the case's `output_contract` at the result root** in any of its
+  forms (field list / dict / JSON-Schema / JSON string): `sources`,
+  `uncertainty`, `change_records`, `cleaned_table`, `figures`,
+  `chart_choice`, `outlier_scan`, `duplicate_report`,
+  `variance_homogeneity` and more are produced from the actual run; fields it
+  cannot produce are named in `contract_fields.unpopulated` and
+  `uncertainty` — never fabricated. A declared field that would overwrite an
+  existing root key is preserved under `contract_field_values` instead.
+- **Loads messy inputs robustly**: headerless `.data` files (numeric first
+  row → synthetic `col_N` names, no row lost), UTF-8/UTF-16/GB18030 decoding,
+  `,`/`;`/tab/`|`-delimited files, leading-decimal values (`.28`), and SQLite
+  side tables named notes/metadata/provenance are skipped when a real table
+  exists.
+- **Writes `cleaned_table.csv`** (post-dedup rows) and records every change
+  (duplicate row indices, outlier flags with bounds) for audit.
