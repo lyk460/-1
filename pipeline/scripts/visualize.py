@@ -23,9 +23,10 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.colors as mcolors
 from scipy import stats
 
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.1.0"
 
 # Colorblind-safe + grayscale-distinguishable categorical palette (Okabe-Ito).
 PALETTE = ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9",
@@ -392,7 +393,9 @@ def plot_heatmap(fig, ax, ca, spec):
     mat = np.array([[try_float(v) for v in ca[c]] for c in cols], dtype=float).T
     mat = mat[~np.isnan(mat).any(axis=1)]
     cm = np.corrcoef(mat, rowvar=False)
-    im = ax.imshow(cm, cmap="viridis", vmin=-1, vmax=1)
+    # correlations are diverging data: diverging map centered at 0 keeps sign readable
+    norm = mcolors.TwoSlopeNorm(vmin=-1, vcenter=0, vmax=1)
+    im = ax.imshow(cm, cmap="RdBu_r", norm=norm)
     ax.set_xticks(range(len(cols)))
     ax.set_yticks(range(len(cols)))
     ax.set_xticklabels(cols, rotation=45, ha="right")
@@ -400,7 +403,9 @@ def plot_heatmap(fig, ax, ca, spec):
     fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="Pearson r")
     for i in range(len(cols)):
         for j in range(len(cols)):
-            ax.text(j, i, f"{cm[i, j]:.2f}", ha="center", va="center", fontsize=5)
+            txt_color = "white" if abs(cm[i, j]) >= 0.6 else "black"
+            ax.text(j, i, f"{cm[i, j]:.2f}", ha="center", va="center",
+                    fontsize=5, color=txt_color)
     return {"type": "heatmap", "columns": cols}
 
 

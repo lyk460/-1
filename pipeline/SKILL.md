@@ -12,166 +12,84 @@ description: >-
 
 # Multi-step Data Analysis
 
-Runs the real shape of a research request — a raw table plus one sentence of
-need ("handle the missing and duplicates, test group differences, make the
-figure, give me a report for group meeting") — as a reproducible chain of five
-stages, each consuming the previous stage's artifacts:
-
-1. **import** — SQLite/CSV in, standardized CSV out, with an inferred field map
-   (column, type, missing count).
-2. **clean** — exact-duplicate removal, missing/outlier marking, change log.
-3. **analyze** — descriptive + inferential statistics with assumption checks,
-   effect sizes and confidence intervals.
-4. **visualize** — publication-grade figures with units, error-bar definitions
-   and significance marks.
-5. **report** — numbers back-filled from the computed JSON, never hardcoded.
-
-Any stage that fails records its error and does not erase earlier artifacts;
-the final `result.json` carries the status of every stage.
+Runs a raw table plus one sentence of need ("handle the missing and duplicates,
+test group differences, make the figure, give me a report") as a deterministic
+five-stage chain: import → clean → analyze → visualize → report, each stage
+checkpointed and consuming only the previous stage's artifacts. When the case
+carries `questions`/`scenario`, a `qa` stage answers each from computed
+artifacts only, or marks it unsupported with a reason.
 
 ## When to use
 
-- The case provides tabular data (SQLite/CSV) plus a dictionary and a request
-  that spans more than one step (clean → analyze → plot → report).
-- The task asks to produce, from raw data, an analyzable table AND statistics
-  AND figures AND a written summary whose numbers match.
+- Tabular data (SQLite/CSV) plus a request spanning more than one step
+  (clean → analyze → plot → report), or an `output_contract` to satisfy.
+- Not for: causal/experimental design, model innovation, prose-only summaries.
 
 ## Hard rules (do not violate)
 
-1. Read the actual files and dictionary; never assume structure from labels.
+1. Read the actual files, dictionary and `output_contract`; never assume
+   structure or content from labels; never fabricate data, states or scores.
 2. Never overwrite the original input; import to `/app/work/raw/` first.
-3. Record every cleaning decision: how many rows were dropped/deduplicated and
-   by what rule; never silently treat missing as zero.
-4. Check statistical assumptions before choosing a test; always report effect
-   size and confidence interval with a p-value; correct for multiple comparisons.
-5. Match the chart to the data and purpose; never truncate a bar baseline; state
-   the error-bar definition and sample size.
-6. Report numbers must be back-filled from computed results — the same number
-   appears in `result.json`, the figure, and the report, and can be recomputed.
-7. Save partial deliverables early; a failed stage must not hide the stages that
-   succeeded.
-8. Determinism: no randomness; record input hashes, script versions, and the
-   exact command so the chain can be rerun.
-9. Do not fabricate data, software state, or benchmark scores.
+3. Record every cleaning decision (rows dropped, rule used); never silently
+   treat missing as zero.
+4. Check statistical assumptions before choosing a test; report effect size
+   and CI with every p-value.
+5. Match the chart to the data; never truncate a bar baseline; state the
+   error-bar definition and n.
+6. Report numbers are back-filled from computed JSON — never hardcoded.
+7. A failed stage keeps earlier artifacts; `status=partial` names the failure.
+8. Determinism: no randomness without a fixed seed; record input hashes,
+   script versions and the exact command.
 
-## Inputs (read at start)
-
-- `/input/case.json` — `case_id`, task, data source paths, the data dictionary,
-  and the `output_contract` (if present).
-- `/input/task.md` — the case task.
-- Data: SQLite (`.db`/`.sqlite`) and/or CSV/TSV; a dictionary with field names,
-  semantics, units, types, and roles (group vs measurement vs target vs time).
-
-## Workflow
-
-### Phase 0 — Inventory, snapshot, dictionary and contract
-List inputs with size and SHA-256; copy them under `/app/work/raw/`.
-
-**Read the data dictionary now** (field names, semantics, units, types, roles:
-group vs measurement vs target vs time) and write the field-alignment checklist:
-which column maps to which role, any cross-table key alignment, and any
-type/unit mismatch. The whole chain's correctness starts from this mapping —
-a misread dictionary corrupts every later number.
-
-**Read the `output_contract` from `/input/case.json` now.** List every mandatory
-field name it declares (and whether a rendered PDF/PNG preview is required).
-This is the Phase 4 delivery checklist — a missing mandatory field loses points
-even if the analysis is correct.
-
-### Phase 1 — Write the pipeline plan
-Write `/app/work/pipeline_plan.json` from the dictionary and the task. It
-declares the raw source, the analysis config (group/target/predictors), the
-figures, and the report title. See
-`templates/pipeline_plan_template.json`.
-
-### Phase 2 — Run the pipeline
-One command runs all five stages, checkpointing each:
+## Invocation (one command)
 
 ```bash
-python3 scripts/run_pipeline.py --plan /app/work/pipeline_plan.json \
+# default: infer the analysis design from the data itself
+python3 scripts/run_pipeline.py --data raw/<file.csv|.db> \
   --work-dir /app/work --out /app/output
 ```
 
-The driver reuses the bundled, independently tested scripts `clean_data.py`,
-`analyze.py` and `visualize.py`; it derives their sub-plans from the pipeline
-plan and the inferred field types, so the same plan runs on any same-shaped data.
+- Inference picks group-comparison (text/class-like column) or regression
+  (dictionary target, else last numeric column) plus a matching figure set;
+  every choice and reason lands in `pipeline_plan.resolved.json`.
+- `--case /input/case.json` (default: `/input/case.json` or
+  `<work-dir>/input/case.json`) supplies case_id, questions, scenario and the
+  output_contract.
+- `--dictionary <file>` field roles (group/target) override inference.
+- To force a specific design, write `pipeline_plan.json` (see
+  `templates/pipeline_plan_template.json`) and pass `--plan`; explicit
+  `analysis`/`visualization` sections override the inferred ones.
+- Deps: Python 3.10+, numpy, scipy, matplotlib; stdlib sqlite3/csv. No network.
 
-### Phase 3 — Inspect the evidence chain
-After the run, confirm each stage's evidence exists: `/app/output/run.log` (one
-line per stage with status/error), the cleaned table under
-`/app/output/cleaned/` plus `change_log.jsonl` and `quality_report.json`, the
-analysis under `/app/output/analysis/analysis.json`, the figures under
-`/app/output/viz/`, and the back-filled `report.md`. These artifacts — plus the
-input hashes, script version and command in `result.json` — are the audit
-trail; they make every number recomputable.
+## Stages and checkpoints
 
-**Do not run a separate audit script automatically.** Each stage already writes
-its own evidence, and a redundant cross-check adds a failure point without new
-evidence. `scripts/verify_chain.py` stays available as a *manual* tool: run it
-only when you suspect a specific number mismatch and want to locate it.
-
-### Phase 4 — Write the output contract
-`/app/output/result.json` must contain `case_id`, `status`, `steps` (per-stage
-status and artifacts), `uncertainty`, `exceptions`, and every field the case's
-`output_contract` declares. Before delivering, re-check the Phase 0 contract
-checklist field by field: every mandatory field must be present with a real
-value (not `null`, not an empty placeholder). Add any missing field now. If a
-stage failed, `status` is `partial` and the failure is named; never claim
-success for a broken chain.
-
-## Stage responsibilities
-
-| stage | input | output (checkpoint) |
+| stage | input → output | evidence |
 |---|---|---|
-| import | SQLite/CSV | `raw/<table>.csv`, field map |
-| clean | raw CSV | `cleaned/<table>.csv`, `change_log.jsonl`, `quality_report.json` |
-| analyze | cleaned CSV | `analysis/analysis.json`, `analysis/result.json`, `analysis/report.md` |
-| visualize | cleaned CSV | `viz/figures/*.pdf/*.png`, `viz/result.json` |
-| report | all above | `report.md` (numbers back-filled from analysis.json), `result.json`, `run.log` |
-| *(manual)* verify | all above | `verify.json` — optional, run by hand only to locate a suspected number mismatch; never part of the automatic chain |
+| import | SQLite/CSV → `raw/<table>.csv` | field map, source hash |
+| infer | data + optional dictionary | `pipeline_plan.resolved.json` (mode + per-column reasons) |
+| clean | raw CSV → `cleaned/<table>.csv` | `change_log.jsonl`, `quality_report.json` |
+| analyze | cleaned CSV | `analysis/analysis.json` (group tests with effect sizes, or full multiple OLS: F/p, R², coefficient CI, β_std, VIF) |
+| qa | case questions/scenario + artifacts | `answers.json` (supported with evidence, or unsupported with reason; extrapolation flagged, observational ≠ causal) |
+| visualize | cleaned CSV | `viz/figures/*.pdf/*.png`, `viz/result.json` (diverging RdBu_r correlation heatmap) |
+| report | all above | `report.md` (numbers back-filled; Q&A + human-confirmation sections), `run.log` |
 
-## Output contract
+`result.json` carries `case_id`, `status`, `steps`, `design_origin`
+(auto/explicit), `questions`, `uncertainty`, `exceptions`, and every field the
+case's `output_contract` requires — filled from real artifacts; anything
+unfillable is listed in `contract_compliance.required_fields_unpopulated`,
+never invented. Re-check the contract field by field before delivering.
 
-The case's `output_contract` (from `/input/case.json`) is authoritative: read it
-in Phase 0 and fill **every** field it declares with a real value; re-check the
-checklist before delivering in Phase 4. The default below is only for cases
-that declare no contract:
+## Exceptions
 
-```json
-{
-  "case_id": "…",
-  "status": "success | partial | failed",
-  "steps": [],
-  "uncertainty": [],
-  "exceptions": []
-}
-```
+- Empty table / missing columns / wrong types / DB failure / encoding error →
+  named at the failing stage; later stages report `failed`/`skipped`.
+- Division by zero / zero variance / rank-deficient OLS → the affected test is
+  skipped or structured `NOT_ESTIMABLE`; other results are kept.
+- Figure export failure → partial figures kept, limitation named.
 
-## Exception handling
+## Manual tools
 
-- **Empty table / missing columns / wrong types** → import fails with a named
-  error; later stages report `failed`/`skipped`, not fake numbers.
-- **Database connection failure / encoding error** → recorded, partial CSV (if
-  readable) kept.
-- **Division by zero / zero variance** → the analysis step records the issue and
-  skips the undefined test.
-- **Export failure / font missing / permission denied** → partial figures kept
-  and the limitation named.
-- **A middle stage fails** → earlier artifacts remain; the report still lists
-  every stage with its status.
-
-## Using the bundled scripts directly
-
-Each stage can also be run alone (useful to debug one link):
-
-```bash
-python3 scripts/clean_data.py  --plan cleaning_plan.json      --work-dir /app/work --out /app/output
-python3 scripts/analyze.py     --plan analysis_plan.json      --work-dir /app/output --out /app/output/analysis
-python3 scripts/visualize.py   --plan visualization_plan.json --work-dir /app/output --out /app/output/viz
-```
-
-`scripts/verify_chain.py --out-dir /app/output -o /app/output/verify.json` is a
-manual diagnostic only — run it by hand to locate a suspected mismatch; it is
-not part of the automatic chain.
-
-See `examples/minimal_example.md` for a complete call and illustrative output.
+- `scripts/verify_chain.py --out-dir /app/output -o verify.json` — run by hand
+  ONLY to locate a suspected number mismatch; never in the automatic chain.
+- `clean_data.py` / `analyze.py` / `visualize.py` can run alone with their own
+  plan JSON to debug one stage (see `examples/minimal_example.md`).

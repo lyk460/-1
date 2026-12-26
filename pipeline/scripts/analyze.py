@@ -29,7 +29,7 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "1.1.0"
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -375,6 +375,96 @@ def dunn_test(groups, order):
     return pairs
 
 
+def multiple_ols(cols, rows, target_col, predictors, alpha):
+    """Full multiple linear regression on complete cases: overall F/p, R2,
+    adjusted R2, RMSE, coefficient table with SE/t/p/CI, standardized beta,
+    VIF, and residual diagnostics. Structured NOT_ESTIMABLE instead of fake
+    numbers when the design is rank-deficient or df <= 0."""
+    ca = column_arrays(cols, rows)
+    ys = [try_float(v) for v in ca[target_col]]
+    xs = [[try_float(v) for v in ca[p]] for p in predictors]
+    keep = [i for i in range(len(ys)) if ys[i] is not None
+            and all(x[i] is not None for x in xs)]
+    out = {"target": target_col, "predictors": predictors, "alpha": alpha,
+           "n_complete": len(keep), "n_total": len(ys)}
+    if len(keep) < 4:
+        out["estimable"] = False
+        out["reason"] = "NOT_ESTIMABLE: fewer than 4 complete cases"
+        return out
+    y = np.array([ys[i] for i in keep], dtype=float)
+    X = np.column_stack([np.ones(len(keep))] +
+                        [np.array([x[i] for i in keep], dtype=float) for x in xs])
+    # drop zero-variance predictors
+    sd = X[:, 1:].std(axis=0)
+    used = [i for i in range(X.shape[1] - 1) if sd[i] > 0]
+    dropped = [predictors[i] for i in range(len(predictors)) if i not in used]
+    out["dropped_zero_variance"] = dropped
+    X = X[:, [0] + [i + 1 for i in used]]
+    preds_used = [predictors[i] for i in used]
+    n, k = X.shape
+    rank = int(np.linalg.matrix_rank(X))
+    df_resid = n - rank
+    out["rank"] = rank
+    out["df_resid"] = df_resid
+    if df_resid <= 0:
+        out["estimable"] = False
+        out["reason"] = "NOT_ESTIMABLE: residual degrees of freedom <= 0"
+        return out
+    beta, residuals, _, _ = np.linalg.lstsq(X, y, rcond=None)
+    yhat = X @ beta
+    resid = y - yhat
+    rss = float((resid ** 2).sum())
+    tss = float(((y - y.mean()) ** 2).sum())
+    r2 = 1.0 - rss / tss if tss > 0 else float("nan")
+    adj = 1.0 - (1.0 - r2) * (n - 1) / df_resid if tss > 0 else float("nan")
+    sigma2 = rss / df_resid
+    covb = sigma2 * np.linalg.pinv(X.T @ X)
+    se = np.sqrt(np.maximum(np.diag(covb), 0.0))
+    tcrit = stats.t.ppf(1.0 - alpha / 2.0, df_resid)
+    coefs = []
+    names = ["(Intercept)"] + preds_used
+    for j, name in enumerate(names):
+        tval = beta[j] / se[j] if se[j] > 0 else float("nan")
+        pval = float(2 * stats.t.sf(abs(tval), df_resid)) if se[j] > 0 else None
+        entry = {"term": name, "coef": round(float(beta[j]), 6),
+                 "se": round(float(se[j]), 6),
+                 "t": round(float(tval), 4) if se[j] > 0 else None, "p": pval,
+                 "ci_lo": round(float(beta[j] - tcrit * se[j]), 6),
+                 "ci_hi": round(float(beta[j] + tcrit * se[j]), 6)}
+        if j > 0 and y.std() > 0:
+            entry["beta_std"] = round(float(beta[j] * X[:, j].std() / y.std()), 4)
+        coefs.append(entry)
+    out["coefficients"] = coefs
+    out["r_squared"] = round(r2, 4)
+    out["adj_r_squared"] = round(adj, 4)
+    out["rmse"] = round(math.sqrt(rss / n), 4)
+    if rank > 1 and tss > 0:
+        fstat = ((tss - rss) / (rank - 1)) / sigma2
+        out["f_statistic"] = round(float(fstat), 4)
+        out["f_p"] = float(stats.f.sf(fstat, rank - 1, df_resid))
+    # VIF: regress each predictor on the others
+    vifs = []
+    if len(preds_used) >= 2:
+        for j in range(1, X.shape[1]):
+            others = np.delete(X, j, axis=1)
+            bj, _, _, _ = np.linalg.lstsq(others, X[:, j], rcond=None)
+            rj = X[:, j] - others @ bj
+            ss_res = float((rj ** 2).sum())
+            ss_tot = float(((X[:, j] - X[:, j].mean()) ** 2).sum())
+            r2j = 1.0 - ss_res / ss_tot if ss_tot > 0 else 1.0
+            vif = 1.0 / (1.0 - r2j) if r2j < 1.0 else float("inf")
+            vifs.append({"predictor": preds_used[j - 1],
+                         "vif": round(vif, 2) if math.isfinite(vif) else "Infinity",
+                         "note": "not separately estimable" if r2j >= 1.0 else ""})
+    out["vif"] = vifs
+    out["estimable"] = True
+    # fitted model kept for prediction/scenario use by the QA stage
+    out["model"] = {"intercept": float(beta[0]),
+                    "coef": {preds_used[j - 1]: float(beta[j])
+                             for j in range(1, X.shape[1])}}
+    return out
+
+
 def regression_analysis(cols, rows, target_col, predictors, alpha):
     ca = column_arrays(cols, rows)
     y = [try_float(v) for v in ca[target_col]]
@@ -524,6 +614,9 @@ def main():
         if not predictors:
             predictors = [c for c in numeric_cols if c != target_col]
         a = regression_analysis(cols, rows, target_col, predictors, alpha)
+        m = multiple_ols(cols, rows, target_col, predictors, alpha)
+        a["multiple_regression"] = {k: v for k, v in m.items() if k != "model"}
+        a["model"] = m.get("model")  # kept for downstream prediction/scenario use
         a["interpretation"] = interpret_regression(a, alpha)
         analyses.append(a)
     else:
