@@ -2,265 +2,163 @@
 name: figure-series-style-unification
 description: >-
   Reuses figure assets and unifies visual style across a series of related
-  scientific figures by driving an image-generation model with one shared style
-  prompt per figure. Defines one machine-readable style spec (palette, fonts,
-  stroke widths, object rendering), maps each object to its provided asset,
-  generates every figure under that spec so object rendering, icons, colors and
-  fonts stay consistent, then verifies both style consistency and content
-  preservation and emits a reusable style config and asset mapping. Trigger on:
-  unify figure style, figure series, consistent figures, reuse figure assets,
-  restyle figures, match figure colors and fonts, series illustration style.
+  scientific figures. When source figures exist as SVG, restyles them
+  deterministically in place (palette, fonts, stroke widths) so scientific
+  content, text and geometry survive byte-exact and cross-figure style sets
+  match mechanically; falls back to image-model generation only for genuinely
+  new raster content with no SVG source. Verifies style-set equality, content
+  preservation and declared preserve values with measured values, renders PNG
+  previews with a real SVG renderer, and emits a reusable style config and
+  asset mapping. Trigger on: unify figure style, figure series, consistent
+  figures, reuse figure assets, restyle figures, match figure colors and
+  fonts, series illustration style.
 ---
 
 # Figure Series: Asset Reuse & Style Unification
 
 A series of scientific figures must look like one family — same object
-rendering (画法), icons, colors, and fonts — while each figure keeps its own
-scientific content, layout orientation, and node counts. The primary mechanism
-is the image-generation model: it is the only tool that can genuinely unify
-drawing style across figures. This Skill defines the style ONCE, maps every
-object to its provided asset, generates each figure under that shared spec, then
-verifies style and content instead of trusting the model's output blindly.
+rendering, icons, colors, and fonts — while each figure keeps its scientific
+content byte-exact. The main path is **deterministic in-place restyle** of the
+provided SVGs: editing style attributes only never moves a node, drops a label
+or rewrites "37 °C", and makes cross-figure color/font/stroke sets equal by
+construction. The image model is used only when a figure must be created or
+replaced and no SVG source exists.
 
 ## When to use
 
-- The case provides a set of existing or to-be-added figures, object
-  descriptions, available assets, a reference figure, or explicit style rules.
-- The task asks to unify a figure series and deliver the figures plus a reusable
-  asset mapping and style config.
+- The case provides existing figures (SVG/raster), available assets, a
+  reference style or explicit style rules, and asks to unify the series and
+  deliver the figures plus a reusable style config and asset mapping.
 
 ## Hard rules (do not violate)
 
-1. Read the actual input files. Never assume object names, counts, colors, or
-   fonts from labels or from the topic's domain.
-2. Preserve the scientific content: objects, their count, layout orientation,
-   positions, and any labeled relationships stay exactly as specified. The Skill
-   only unifies style; it never changes the science.
-3. Generate with the image model; do not settle for attribute-only recolor.
-   Unifying 画法 (how an object is drawn) requires the model to redraw it — a
-   script that only changes fill/font/stroke cannot unify rendering style.
-4. One style spec for the whole series: the same object type uses the same
-   color, font and rendering rule in every figure.
-5. Reuse the provided assets; do not invent or substitute an object that was not
-   given. If an asset is missing, report it instead of drawing a guess.
-6. Deliver editable SVG (plus a PNG preview where required), not only a raster.
-7. **Deliver actually generated files, never suggestions**: every required
-   figure must end as a real SVG (or PNG) file under `/app/output`. A prompt,
-   plan, or text description alone does not satisfy a figure slot. If budget
-   runs out before a figure is generated, record it as `partial` with its id
-   named — that is honest delivery, not a fake. Only never present a prompt or
-   text as if it were a generated figure.
-8. **Save deliverables early**: write each finished figure to `/app/output`
-   immediately; verification runs after generation and must never crowd out
-   delivery.
-9. Honest status: state what could not be done, what was preserved, and any
-   ambiguity. Do not fabricate results or benchmark scores.
-
-## Inputs (read at start)
-
-- `/input/case.json` and `/input/task.md` — `case_id`, the figures to process,
-  object descriptions, available assets, reference figure(s), style
-  requirements, and the `output_contract`.
-- Asset files (SVG icons/objects) and existing figures, as provided.
+1. Read the actual input files — `case.json` (figures, objects, `style`,
+   `preserve`, `output_contract`), `task.md`, the figure SVGs, the style file.
+2. Preserve the scientific content exactly: objects, counts, positions,
+   orientation, labels, and every declared `preserve` value stays verbatim.
+3. Source SVGs are restyled deterministically, never regenerated. The image
+   model is only for content with no SVG source.
+4. One style spec for the whole series: same object type → same color, font
+   and rendering rule in every figure.
+5. Reuse the provided assets; never invent or substitute an object. A missing
+   asset is reported, not guessed.
+6. Deliver editable SVG plus a real-renderer PNG preview, actually produced —
+   never a prompt, a suggestion, or a raster re-drawn with an image library.
+7. Save each finished figure to `/app/output` immediately; budget short →
+   `partial` with the missing item named; never fabricate results or scores.
 
 ## Workflow
 
-### Phase 0 — Inventory and contract
-List every input with path. For each figure record: the objects it contains,
-their count, the layout orientation, and the assets each object maps to. If a
-figure exists as an SVG or raster, read it here to extract this inventory — it
-is the content source for generation, not a file to restyle.
+### Phase 0 — Inventory, lock, contract
+- List every input. Per figure record: objects, counts, layout orientation,
+  text labels and values (this is the **lock list** — extraction from the SVG
+  is mechanical, transcription from raster is manual and marked uncertain).
+- Copy the case's `preserve` values verbatim into `preserve.json`
+  (list of strings).
+- **Read the `output_contract` now** and list every mandatory field; it is the
+  Phase 5 delivery checklist. A missing mandatory field loses points even if
+  every figure is correct.
 
-**Read the `output_contract` from `/input/case.json` now.** Write down every
-mandatory field name it declares (and whether a PNG preview is required). This
-is the delivery checklist for Phase 5 — a missing mandatory field loses points
-even if every figure is correct.
-
-### Phase 1 — Style spec (once, for the whole series)
-Produce `style_config.json` (template in `templates/style_config_template.json`):
-`palette`, `fonts`, `stroke_widths`, `objects` (asset, fill, stroke, stroke
-width, rendering rule per type), `layout`. Seed it from a reference figure if
-one exists:
-
-```bash
-python3 scripts/validate_style.py --extract <reference.svg> -o style_config.json
-```
-
-then complete the `objects` and `layout` fields from the case's style rules.
-Otherwise build the whole spec from the case's explicit rules.
+### Phase 1 — Style spec
+Produce `style_config.json` (template: `templates/style_config_template.json`):
+`palette`, `fonts` (families plus `font-size:<n>` levels), `stroke_widths`,
+`objects`, `layout`. Sources, in priority order: the case's style file /
+explicit rules > a reference figure via
+`python3 scripts/validate_style.py --extract <ref.svg> -o style_config.json`.
 
 ### Phase 2 — Asset mapping
-Produce `asset_mapping.json` (template in `templates/asset_mapping_template.json`):
-per figure, map every object type to its asset file and expected `count`. Add a
-`selector` substring per object only when the generated SVG's structure is under
-your control (e.g. `class="node"`); the post-generation content check uses it to
-mechanically confirm the count. Omit it when unknown — the check will mark it
-`not_checked` instead of guessing.
+Produce `asset_mapping.json` (template: `templates/asset_mapping_template.json`):
+per figure, map every object type to its asset file and expected `count`; add
+a `selector` substring only when the SVG structure is under your control, else
+leave it out (`not_checked`, never guessed).
 
-### Phase 3 — Generate every figure with the image model (the one path)
-For **every** figure — including one that already exists as an SVG or raster —
-call the image-generation model once. Work in two steps so the whole series
-hangs off one confirmed style anchor.
+### Phase 3 — Restyle every figure deterministically (main path)
 
-**Step 3a — Generate the anchor figure first.** Pick the figure that best
-represents the series (the first one, or the one with the most object types).
-Call the image model once with the three-block prompt below, then check its
-style immediately:
+1. Propose the old→new color map mechanically, then review it semantically
+   (which old color plays which role in the target palette):
 
-```bash
-python3 scripts/validate_style.py --style-config style_config.json \
-  --figures /app/output/figures/<anchor>.svg
-```
+   ```bash
+   python3 scripts/restyle_figure.py --restyle <source.svg> \
+     --style-config style_config.json --suggest-map
+   ```
 
-If the anchor has off-spec colors/fonts/widths, fix them cheaply with
-`restyle_figure.py` (below) or regenerate the anchor **once**. Do not generate
-the rest until the anchor matches the spec — an unconfirmed anchor multiplies
-its drift into every later figure.
+2. Apply per figure (style attributes only — geometry and text untouched):
 
-**Step 3b — Generate the remaining figures against the anchor.** For every
-other figure, call the image model once with the same three-block prompt, and
-**pass the confirmed anchor SVG as the reference image** so the model reproduces
-its rendering style. Each figure keeps its own Block B (content) but must match
-the anchor's drawing style, palette, fonts, and stroke widths.
+   ```bash
+   python3 scripts/restyle_figure.py --restyle <source.svg> \
+     --color-map color_map.json --style-config style_config.json \
+     --preserve preserve.json \
+     -o /app/output/figures/<fig>.svg --report reports/<fig>.restyle.json
+   ```
 
-For both steps, the three prompt blocks are:
+   Exit 2 means a text element or preserve value went missing — stop and
+   inspect the named item instead of continuing.
 
-- **Block A — style spec** (identical across the series): exact palette hex
-  codes, font family and sizes, stroke widths, and the per-object rendering
-  rules, verbatim from `style_config.json`.
-- **Block B — content** (this figure only): the objects, their count, layout
-  orientation, relationships and labels, verbatim from the case/Phase 0. For
-  each object type, state which provided asset it must use **and describe that
-  asset's exact shape/icon/color/meaning verbatim from the case** — the model
-  must reproduce the provided asset, not invent a similar object. If the case
-  provides the asset as an SVG icon, mirror its geometry; never substitute a
-  look-alike.
-- **Block C — output constraints** (identical across the series): one figure
-  only, plain white background, use only Block A's palette/fonts, no extra
-  objects or text, keep count/order/orientation, return editable SVG. For
-  non-anchor figures, add: match the drawing style, palette, fonts and stroke
-  widths of the attached reference figure.
+3. A figure that exists only as raster and must be unified: restyle is
+   impossible. Only here (and for genuinely new figures) call the image
+   model once, with the confirmed style as Block A, the figure's content as
+   Block B, output constraints as Block C (see the drift table below), and set
+   `model_edit_tested: true` for that figure after verifying its output;
+   deliver it alongside the restyled SVGs and name the mixed provenance in
+   `result.json`.
 
-Between any two figures, only Block B changes: Block A and Block C are
-byte-identical across the series. If the style itself must change, edit
-`style_config.json` (Block A) and regenerate **all** figures from the same
-spec — never restyle one figure with a different Block A, or the series drifts
-apart.
-
-Regenerate existing figures too: recolor alone cannot unify 画法. The existing
-figure supplies the content for Block B; the model redraws it in the series
-style.
-
-After the model returns SVG, if it is structurally right but carries a few
-off-spec colors/fonts/widths, lock them deterministically (a cheap fix, not a
-regeneration):
+### Phase 4 — Verify with measured values
 
 ```bash
-python3 scripts/restyle_figure.py --restyle <raw.svg> \
-  --color-map <color_map.json> --style-config style_config.json \
-  -o /app/output/figures/<fig>.svg --report reports/<fig>.restyle.json
+python3 scripts/validate_style.py --verification \
+  --style-config style_config.json --preserve preserve.json \
+  --asset-mapping asset_mapping.json \
+  --figures /app/output/figures/*.svg -o /app/output/verification.json
 ```
 
-Write each finished SVG to `/app/output/figures/` as soon as it is done.
+Checks (each with measured values): fill/stroke/font/stroke-width/canvas sets
+EQUAL across figures; every preserve value verbatim; object counts per the
+mapping. Fix only cheap violations once (adjust the color map and re-run the
+restyle for that figure); never loop, never delete a finished figure; record
+unresolved items in `result.json.exceptions`.
 
-### Phase 4 — Verify (style + content, fix cheap violations once)
-Run both checks after generation:
+### Phase 5 — Previews and delivery
+- Render previews from the final SVGs:
 
-```bash
-python3 scripts/validate_style.py --style-config style_config.json \
-  --figures /app/output/figures/*.svg
-python3 scripts/validate_style.py --check-content \
-  --asset-mapping asset_mapping.json --figures /app/output/figures/*.svg
-```
+  ```bash
+  python3 scripts/render_preview.py --figures /app/output/figures/*.svg \
+    --out-dir /app/output/figures --report reports/previews.json
+  ```
 
-Fix a violation only when the fix is cheap (an unmapped color you can recolor via
-`restyle_figure.py`, an obviously wrong font) and re-verify once. Do NOT
-regenerate on loop and do NOT delete a finished figure because a check failed.
-Record every unresolved violation in `result.json.exceptions`/`uncertainty` and
-deliver what exists.
+  Exit 3 = no renderer available → keep the SVGs, record the limitation in
+  `result.json.uncertainty`; do NOT fake a PNG.
+- Outputs: `figures/*.svg|png`, `style_config.json`, `asset_mapping.json`,
+  `color_map.json`, `verification.json`, `reports/`, `result.json`.
+- `result.json`: `case_id` + every mandatory contract field + `status`,
+  `figures` (with per-figure `model_edit_tested`), `style_config`,
+  `asset_mapping`, `verification`, `uncertainty`, `exceptions`. **Fill the
+  contract's own field names** — e.g. if the contract declares `style_spec`,
+  `asset_map`, `verification`, `summary`, then `style_spec` carries the
+  style_config content, `asset_map` the mapping, `verification` the
+  verification.json content, and `summary` a short factual summary of what was
+  unified and preserved. **Before delivering, re-read and re-parse
+  `result.json`**: every mandatory field present with a real value, every
+  referenced file exists.
 
-### Phase 5 — Previews and outputs under `/app/output`
-- `figures/` — each `*.svg` plus a `*.png` preview. Produce the PNG when the
-  case's `output_contract` or task text requires it; when in doubt, produce it
-  — an extra PNG is harmless, a missing required PNG loses points.
-- `style_config.json`, `asset_mapping.json`, `color_map.json` — reusable configs.
-- `reports/` — restyle reports and the two check reports.
-- `result.json` — `case_id` + every mandatory field from the Phase 0 checklist +
-  `status`, `figures`, `style_config`, `asset_mapping`, `uncertainty`,
-  `exceptions`.
+## Drift fix table (image-model fallback branch only)
 
-**Before delivering, re-check the Phase 0 contract checklist field by field.**
-Every mandatory `output_contract` field must be present in `result.json` with a
-real value (not `null` and not an empty placeholder). Add any missing field now;
-do not deliver a `result.json` that omits a mandatory field.
+Fix one cause at a time, then re-check that single figure; do not re-roll.
 
-Also confirm each figure id from `asset_mapping.json` has a real generated file
-under `/app/output/figures/`. A missing figure is either generated now or
-recorded in `result.json` as `partial` with its id named — never silently
-omitted.
-
-## Output contract
-
-The case's `output_contract` (from `/input/case.json`) is authoritative: read it
-in Phase 0 and fill **every** field it declares. The default below is only for
-cases that declare no contract — document that you used it:
-
-```json
-{
-  "case_id": "…",
-  "status": "success | partial | failed",
-  "figures": [],
-  "style_config": {},
-  "asset_mapping": {},
-  "uncertainty": [],
-  "exceptions": []
-}
-```
-
-## Drift fix table (跑偏原因与修法)
-
-When a generated figure drifts from the series, use this table instead of
-repeatedly re-rolling the model. Fix one cause at a time, then re-check that
-single figure.
-
-| Drift symptom | Likely cause | Fix |
-|---|---|---|
-| 画法/形状变化 (an object is drawn differently) | The model lost the rendering rule | Regenerate that figure with the anchor SVG as the reference image; re-assert the object's `rule` from `style_config.json` verbatim in Block A |
-| 配色漂移 (palette wanders) | Colors described loosely | Re-state the exact hex codes in Block A; if the structure is correct, lock colors with `restyle_figure.py` |
-| 字体/字号漂移 | Font described loosely | Re-state the exact `fonts` (family + sizes) in Block A |
-| 多了对象/图标/文字 (extra objects or text) | Model filled gaps | Re-assert Block B's exact object list and count; add "no extra objects, symbols, or text" |
-| 少了对象 (missing objects) | Model dropped a required object | Re-assert Block B's count and the asset each object must use |
-| 风格整体漂移（如变光滑 3D）| Style words leaked into Block B | Remove style words from Block B — keep them only in Block A |
-| 对象大小/比例变化 | No scale cue | Add a relative-size cue to Block B (e.g. "X is twice the height of Y") |
-
-If a fix is not cheap, do not loop: record the drift in
-`result.json.exceptions` and deliver the figure as-is.
+| Drift symptom | Fix |
+|---|---|
+| 画法/形状变化 | regenerate with a confirmed-style SVG as the reference image; re-assert the object's rule verbatim in Block A |
+| 配色/字体漂移 | exact hex codes and font family+sizes in Block A |
+| 多了/少了对象或文字 | re-assert Block B's exact object list and count; add "no extra objects, symbols, or text" |
+| 文字/数值漂移 | do NOT accept: restore the locked texts by editing the SVG `<text>` elements deterministically, or regenerate once |
+| 风格整体漂移（如变 3D）| remove style words from Block B; keep them only in Block A |
+| 对象大小/比例变化 | add a relative-size cue to Block B ("X is twice the height of Y") |
 
 ## Exception handling
 
-- **Missing asset / reference figure** → name it; build the spec from explicit
-  rules; never invent a substitute silently.
-- **Ambiguous object mapping** → state the ambiguity and the choice made.
-- **Content conflict (a figure must change its science)** → stop and flag; the
-  Skill does not alter content.
-- **Image model returns raster only** → deliver the raster plus your best SVG
-  redraw; note the redraw in `exceptions`.
-- **A check fails and the fix is not cheap** → record it and deliver; never
-  trade finished figures for a green check.
-- **Budget running low** → deliver finished figures and configs immediately with
-  `status: partial`, naming what is missing.
-
-## Using the bundled tools
-
-- `scripts/validate_style.py --extract <svg> -o style_config.json`
-  seed palette/fonts/widths from a reference figure.
-- `scripts/validate_style.py --style-config <json> --figures *.svg`
-  post-generation style-consistency check; exit 1 = a violation exists.
-- `scripts/validate_style.py --check-content --asset-mapping <json> --figures *.svg`
-  post-generation object-count preservation check (objects without a selector
-  are `not_checked`).
-- `scripts/restyle_figure.py --restyle <svg> --color-map <json> --style-config <json> -o <out.svg> --report <json>`
-  optional post-generation color/font/width lock for a figure whose structure is
-  already correct — a cheap fix, never a substitute for generation.
+- Missing asset / ambiguous color mapping → name it; build the spec from
+  explicit rules; state the choice made; never invent silently.
+- Content conflict (a figure must change its science) → stop and flag.
+- Restyle parse failure on a source SVG → deliver the source as-is, mark the
+  figure `partial`, name the parse error.
 
 See `examples/minimal_example.md` for a complete call and illustrative output.

@@ -5,6 +5,7 @@
     "REPLACE_FIGURE_ID": {
       "file": "figures/REPLACE_FIGURE_ID.svg",
       "orientation": "REPLACE_left-to-right_or_top-to-bottom",
+      "model_edit_tested": false,
       "objects": {
         "REPLACE_OBJECT_TYPE": {
           "asset": "assets/REPLACE_ASSET.svg",

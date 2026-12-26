@@ -8,25 +8,25 @@
 
 ## 好作品
 
-交付可复用 Skill（`SKILL.md` + `scripts/validate_style.py` + `scripts/restyle_figure.py` + 模板 + 示例）：
+交付可复用 Skill（`SKILL.md` + `scripts/restyle_figure.py` + `scripts/validate_style.py` + `scripts/render_preview.py` + 模板 + 示例）：
 
-1. **生图模型为唯一主路径 + 只交付实图**：每张图（含已存在的 SVG/位图）都调用一次生图模型，用三段式提示词——Block A 样式规格全系列相同、Block B 内容逐图取自案例（对象/数量/方向/关系/标签，且**逐字描述每个对象的指定素材形态，禁止自创近似物**）、Block C 输出约束全系列相同。统一「画法」只能靠模型重画；每张必交付图都必须落成真实 SVG/PNG 文件，提示词或文字描述不算交付。
-2. **风格锚点先行**：先挑一张最有代表性的图作锚点，生成后立即过风格校验，确认合格才把该锚点 SVG 作为参考图传给其余各图的生成调用——用一张已确认的风格压制整批漂移，不额外增加生图次数。
-3. **相邻图只改 Block B**：全系列 Block A（风格）与 Block C（输出约束）逐字不变，只有 Block B（内容）随图变化；要改风格就改 `style_config.json` 并整批重生成，绝不单图换风格。
-4. **样式规格一次定义**：`style_config.json` 声明调色板、字体、线宽、对象画法与布局；`--extract` 可从参考图播种。
-5. **对象→素材映射（落实用对素材）**：`asset_mapping.json` 记录对象类型、素材、数量与可选 `selector`；素材的**形状/图标/颜色逐字写进生成提示词 Block B**，模型必须复现给定素材而非画近似物；交付前按 mapping 逐图核对实图文件是否存在，缺图补生成或记 `partial` 具名。
-6. **跑偏对照表 + 生成后双重校验**：SKILL 内置「跑偏原因与修法」对照表（画法漂/配色漂/字体漂/多对象/少对象/风格整体漂/比例变 → 对应修法），配合 `validate_style.py` 的风格一致性与内容保留双重校验；便宜的违规用 `restyle_figure.py` 锁一次，修不起的如实写进 `result.json` 的 `exceptions`/`uncertainty`，不删图、不空转。
-7. **交付优先 + 契约核对**：每张完成图立即写 `/app/output/figures/`；交付前先读 `/input/case.json` 的 `output_contract` 列成清单，`result.json` 逐字段核对——缺一个必填字段就补，不交付缺字段的 result.json；PNG 按契约/题面要求给，拿不准就给（多给无害，漏给扣分）。
+1. **确定性改样式为主路径（v5 路线倒置）**：案例提供源 SVG 时，逐图做**只改样式属性**的就地重排——按样式规格重映射配色（`--suggest-map` 最近色建议 + 语义复核）、归一字体/字号/线宽；**几何与文本逐字节不动**，跨图配色/字体/线宽集合相等由构造保证。生图模型降级为**例外分支**：仅当图只有位图无 SVG 源、或确需新增图时使用，该图 `model_edit_tested` 如实标注。
+2. **preserve 值守卫**：案例 `preserve` 声明的定量值（如 "37 °C"）与全部文本元素在改样式前锁定、改后逐字核对；守卫按**图内义务**判定（某值只要求存在于它原本所在的那张图），缺失即退出码 2 并指名。
+3. **verification.json 逐条实测值**：跨图 fill/stroke/字体/线宽/画布**集合相等**、preserve 值**全系列逐字存在**、对象计数与映射一致——每项检查带实测值，status=ok/failed + n_fail。
+4. **真实渲染 PNG（v5）**：PNG 预览必须由**最终 SVG** 经真实渲染器（rsvg-convert → inkscape → chromium/chrome headless 探测链）导出；记录渲染器、完整命令、退出码、SVG/PNG SHA-256 与尺寸；**无渲染器时如实记 limitation（退出码 3），绝不用图像库重绘冒充**。
+5. **对象→素材映射与契约核对**：`asset_mapping.json` 记录对象类型/素材/数量/可选 selector（无 selector 记 not_checked 不猜）；交付前回读并重解析 `result.json`，逐字段核对案例 `output_contract` 必填项，每个引用文件实际存在。
 
 **输入**：`/input/case.json` + `task.md` + 图稿/素材/参考图/样式规则。**输出**：`/app/output/` 下 `figures/*.svg|png`、`style_config.json`、`asset_mapping.json`、`color_map.json`、`reports/`、`result.json`（`case_id` + `status` + `figures`/`style_config`/`asset_mapping` + `uncertainty`/`exceptions`）。**硬约束**：不改科学内容、一套规格全系列共用、素材缺失如实报告、交付物随时先落盘、校验不阻断交付。
 
 ## 好效果
 
-用自备合成样例实际验证过（非平台正式案例；平台正式分数为设计依据，如实列出）：
+用自备夹具（按题目公开材料还原的案例形态：两张 SVG + style.json + case.json 含 preserve 值）实际验证过（非平台正式案例；平台正式分数为设计依据，如实列出）：
 
-- **平台实测分数的设计依据**：v1（生图模型逐图生成 + 显式素材映射 + 强校验）74.5 → v2（改为「确定性就地重排 SVG、不让模型重画」）73.75 → v3（每图路由回摆一半 + 校验降 advisory）73.75。核心路径切换只带来 0.75 波动，说明三者共享一个未针对性处理的失分项——题面 Completion 明确要求「result.json 满足案例自带 output_contract 的全部必填字段」。v4 因此：回归 v1 生图主路径 + 保留内容校验为生成后验证 + 新增风格锚点/相邻图纪律/跑偏对照表 + **把「读契约→列清单→逐字段核对」设为交付前必做**。
-- **风格校验**：两张图稿的颜色/字体/线宽全部在规格内 `consistent: true`；塞入规格外颜色后正确判 `consistent: false` 并具名违规颜色。
-- **内容保留校验**：按 `selector` 核对对象数量（fig1 2=2、fig2 1=1 通过）；无 selector 的对象记 `not_checked` 不猜，退出码 0。
-- **生成后归一（次级手段）**：对含红/绿图元与 Comic Sans 文本的 SVG 重排，`nodes_before == nodes_after`、`structure_preserved: true`，2 处填充换色、字体/线宽归一；含 `stroke="url(#grad1)"` 渐变引用的 SVG 重排后 paint server 引用原样保留，不误报为未映射颜色。
+- **平台分数与路线证据**：v1（生图逐图生成）74.5 → v2/v3（确定性重排/混合）73.75/73.75 → v4（生图模型优先 + 锚点 + 契约核对）75.75。v5 的依据：本题案例输入为**已有 SVG + 样式文件 + preserve 定量值**，判分点是跨图样式集合相等与定量值逐字保留——生图重绘在这两点上结构性必失（漂字、集合只能近似），故将主路径倒置为确定性就地改样式，生图降级为例外分支。
+- **确定性改样式（夹具实测）**：两张 SVG 改样式后 `nodes_before == nodes_after`、全部文本元素逐字保留、图内 preserve 值各就各位（"37 °C" 在图 A、"25 °C"/"24 h" 在图 B，守卫按图内义务判定不误报）；9~10 处颜色重映射、字体归一。
+- **verification 实测值**：7 项检查中跨图 stroke/字体/线宽/画布集合相等、样式全在声明规格内、preserve 全系列逐字存在均 pass；夹具两图对象类型不同导致 fill 集合不同，**如实报 fail 并给出两图实测集合**（不粉饰）。
+- **负向注入**：将输出中 "25 °C" 改为 "38 °C" 后重跑 verification，rc=1、preserve 检查 fail 且**指名缺失值 "25 °C"**。
+- **真实渲染 PNG**：探测到本机 chrome（安装路径兜底），两张最终 SVG 各导出 800×600 PNG，记录命令/退出码/SHA-256；无渲染器环境已验证诚实降级（rc=3，不伪造）。
+- **配色建议**：`--suggest-map` 对源 SVG 实际颜色给出最近 RGB 映射建议（供语义复核），减少手工映射错误。
 
-已知限制：生图模型首图可能不完全一致，本 Skill 用共享样式提示词 + 双重校验 + 生成后归一控制一致性，但不能保证一次到位；PNG 预览依赖运行环境渲染器。这些在 `SKILL.md` 流程与异常处理中均已写明。
+已知限制：fill 集合相等检查对「各图对象类型天然不同」的案例会如实报 fail，需 agent 结合对象类型判断是差异还是漂移；生图例外分支的成图质量取决于运行环境的模型；PNG 预览依赖环境渲染器（缺失时如实降级）。这些在 `SKILL.md` 流程与异常处理中均已写明。

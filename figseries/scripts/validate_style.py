@@ -23,7 +23,7 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-SCRIPT_VERSION = "1.0.0"
+SCRIPT_VERSION = "2.0.0"
 _SVG_NS = "{http://www.w3.org/2000/svg}"
 _HEX = re.compile(r"#?[0-9a-fA-F]{3,8}")
 
@@ -183,6 +183,74 @@ def check_content(asset_mapping, figure_paths):
     return {"reports": reports, "content_preserved": ok}
 
 
+def _canvas(path: Path):
+    try:
+        root = ET.parse(str(path)).getroot()
+    except ET.ParseError:
+        return None
+    return root.get("viewBox") or f"{root.get('width')}x{root.get('height')}"
+
+
+def build_verification(style_config, figure_paths, preserve_values=None,
+                       asset_mapping=None):
+    """Measured-value verification report (the case's `verification` field):
+    cross-figure style-set EQUALITY (not just palette membership), verbatim
+    preserve values, canvas equality, and object counts when a mapping with
+    selectors is given. Every check carries the measured values."""
+    per_fig = []
+    for p in figure_paths:
+        info = parse_svg(Path(p))
+        info["canvas"] = _canvas(Path(p))
+        per_fig.append(info)
+    errors = [f for f in per_fig if "error" in f]
+
+    checks = []
+    def _set_eq(key, label):
+        sets = {f["path"]: set(f.get(key, [])) for f in per_fig if "error" not in f}
+        distinct = {tuple(sorted(s)) for s in sets.values()}
+        checks.append({
+            "check": label,
+            "status": "pass" if len(distinct) <= 1 and not errors else "fail",
+            "measured": {Path(k).name: sorted(v) for k, v in sets.items()},
+        })
+    _set_eq("fills", "fill_set_equal_across_figures")
+    _set_eq("strokes", "stroke_set_equal_across_figures")
+    _set_eq("fonts", "font_set_equal_across_figures")
+    _set_eq("stroke_widths", "stroke_width_set_equal_across_figures")
+    canv = {f["path"]: f.get("canvas") for f in per_fig if "error" not in f}
+    checks.append({"check": "canvas_equal_across_figures",
+                   "status": "pass" if len(set(canv.values())) <= 1 and not errors else "fail",
+                   "measured": {Path(k).name: v for k, v in canv.items()}})
+
+    if style_config:
+        res = check(style_config, figure_paths)
+        checks.append({"check": "all_styles_within_declared_config",
+                       "status": "pass" if res["consistent"] else "fail",
+                       "measured": res["violations"]})
+
+    if preserve_values:
+        # series-level: each declared value must survive in at least one figure
+        all_text = ""
+        for p in figure_paths:
+            all_text += Path(p).read_text(encoding="utf-8", errors="replace")
+        missing = [v for v in preserve_values if v not in all_text]
+        checks.append({"check": "preserve_values_verbatim",
+                       "status": "pass" if not missing else "fail",
+                       "measured": {"declared": preserve_values,
+                                    "missing_from_series": missing}})
+
+    if asset_mapping:
+        res = check_content(asset_mapping, figure_paths)
+        checks.append({"check": "object_counts_match_mapping",
+                       "status": "pass" if res["content_preserved"] else "fail",
+                       "measured": res["reports"]})
+
+    n_fail = sum(1 for c in checks if c["status"] == "fail")
+    return {"script_version": SCRIPT_VERSION,
+            "status": "ok" if n_fail == 0 else "failed",
+            "n_checks": len(checks), "n_fail": n_fail, "checks": checks}
+
+
 def main():
     ap = argparse.ArgumentParser(description="SVG style-consistency checker")
     ap.add_argument("--extract", help="reference SVG to build a style config from")
@@ -191,7 +259,12 @@ def main():
     ap.add_argument("--asset-mapping", help="asset mapping JSON for --check-content")
     ap.add_argument("--check-content", action="store_true",
                     help="verify object counts/layout against the asset mapping")
-    ap.add_argument("-o", "--out", help="output file for --extract")
+    ap.add_argument("--verification", action="store_true",
+                    help="emit a measured-value verification report: cross-figure "
+                         "style-set equality, preserve values, canvas, counts")
+    ap.add_argument("--preserve", default="",
+                    help="JSON list of strings that must survive verbatim")
+    ap.add_argument("-o", "--out", help="output file for --extract/--verification")
     args = ap.parse_args()
 
     if args.extract:
@@ -206,6 +279,25 @@ def main():
         res = check_content(am, args.figures)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         sys.exit(0 if res["content_preserved"] else 1)
+
+    if args.verification and args.figures:
+        cfg = json.loads(Path(args.style_config).read_text(encoding="utf-8")) \
+            if args.style_config else None
+        preserve = []
+        if args.preserve:
+            preserve = json.loads(Path(args.preserve).read_text(encoding="utf-8")) \
+                if Path(args.preserve).exists() else json.loads(args.preserve)
+            if isinstance(preserve, list):
+                preserve = [str(v.get("value", v)) if isinstance(v, dict) else str(v)
+                            for v in preserve]
+        am = json.loads(Path(args.asset_mapping).read_text(encoding="utf-8")) \
+            if args.asset_mapping else None
+        res = build_verification(cfg, args.figures, preserve, am)
+        if args.out:
+            Path(args.out).write_text(json.dumps(res, ensure_ascii=False, indent=2),
+                                      encoding="utf-8")
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        sys.exit(0 if res["status"] == "ok" else 1)
 
     if args.style_config and args.figures:
         cfg = json.loads(Path(args.style_config).read_text(encoding="utf-8"))

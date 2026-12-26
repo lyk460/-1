@@ -4,88 +4,77 @@
 > test-case result; real results are produced by the evaluator on the platform's
 > fixed cases.
 
-## 0. Read the contract first
+## 0. Read the contract and lock the content
 
-Read `/input/case.json`, note the `output_contract`'s mandatory fields (and
-whether a PNG preview is required), and list them as the delivery checklist.
+Read `/input/case.json`: note the `output_contract` mandatory fields (and
+whether a PNG preview is required), copy the `preserve` values verbatim into
+`preserve.json`, and per figure list the objects, counts, labels and values
+(the lock list).
 
-## 1. Seed the style spec from a reference figure
+## 1. Build the style spec
+
+From the case's style file / explicit rules (or seed from a reference figure):
 
 ```bash
 python3 scripts/validate_style.py --extract reference.svg -o style_config.json
 ```
 
-Then complete `objects` (asset/fill/stroke/rule per object type) and `layout`.
-
-## 2. Author the asset mapping and (optionally) the color map
+## 2. Asset mapping
 
 `asset_mapping.json`: per figure, object type → asset + expected `count` +
-optional `selector`. `color_map.json` maps any off-spec color the model may
-produce to its series color (used only for cheap post-generation fixes).
+optional `selector` (omit when unknown — the check reports `not_checked`).
 
-## 3. Generate every figure (anchor first, then the rest)
+## 3. Restyle every source SVG deterministically (main path)
 
-**Anchor first.** Pick one figure to represent the series, call the image model
-once with the three-block prompt, then check its style immediately:
+Propose the color map, review it semantically, then apply per figure:
 
 ```bash
-python3 scripts/validate_style.py --style-config style_config.json \
-  --figures figures/fig1.svg
-```
+python3 scripts/restyle_figure.py --restyle inputs/series/series_a.svg \
+  --style-config style_config.json --suggest-map
+# -> { "suggested_color_map": { "#e74c3c": "#ff7f0e", ... } }
 
-Fix off-spec colors cheaply or regenerate the anchor once; do not proceed until
-it matches the spec.
-
-**Then the rest, against the anchor.** For every other figure, call the image
-model once with the same three-block prompt, attaching the confirmed anchor SVG
-as the reference image so the model reproduces its style:
-
-- Block A: style spec (palette/fonts/widths/rendering rules) — identical series-wide
-- Block B: this figure's objects, counts, orientation, labels, and which asset
-  each object uses — verbatim from the case
-- Block C: one figure, white background, spec colors only, no extra objects/text,
-  editable SVG + "match the style of the attached reference figure" — identical series-wide
-
-Existing figures are read for their content (Block B), then regenerated so their
-画法 joins the series — attribute recolor alone cannot unify drawing style.
-
-If the returned SVG is structurally right but has a few off-spec colors, lock
-them deterministically (a cheap fix, never the main mechanism):
-
-```bash
-python3 scripts/restyle_figure.py --restyle raw_fig1.svg \
+python3 scripts/restyle_figure.py --restyle inputs/series/series_a.svg \
   --color-map color_map.json --style-config style_config.json \
-  -o figures/fig1.svg --report reports/fig1.restyle.json
-# -> { "nodes_before": 4, "nodes_after": 4, "structure_preserved": true, ... }
+  --preserve preserve.json \
+  -o /app/output/figures/series_a.svg --report reports/series_a.restyle.json
+# -> { "nodes_before": 8, "nodes_after": 8, "structure_preserved": true,
+#      "preserve_guard": { "passed": true, "text_elements_before": 3, ... } }
 ```
 
-## 4. Verify (style + content), fix cheap violations once
+Exit 2 = a text or preserve value went missing — inspect the named item.
+
+(Only for a figure with no SVG source: call the image model once with the
+three-block prompt — style spec as Block A, the figure's content as Block B,
+output constraints as Block C — and mark `model_edit_tested: true` after
+verifying the returned figure. See the drift-fix table in SKILL.md if the
+model output drifts.)
+
+## 4. Verify with measured values
 
 ```bash
-python3 scripts/validate_style.py --style-config style_config.json --figures figures/*.svg
-# -> { "violations": [], "consistent": true }
-
-python3 scripts/validate_style.py --check-content \
-  --asset-mapping asset_mapping.json --figures figures/*.svg
-# -> { "objects": [{ "object": "node", "expected": 2, "matched": 2, "pass": true }],
-#      "content_preserved": true }
+python3 scripts/validate_style.py --verification \
+  --style-config style_config.json --preserve preserve.json \
+  --asset-mapping asset_mapping.json \
+  --figures /app/output/figures/*.svg -o /app/output/verification.json
+# -> { "status": "ok", "n_checks": 7, "n_fail": 0, "checks": [
+#      { "check": "font_set_equal_across_figures", "status": "pass", "measured": ... },
+#      { "check": "preserve_values_verbatim", "status": "pass", ... } ] }
 ```
 
-Fix only cheap violations (an unmapped color); record unresolved ones in
-`result.json.exceptions` — never delete finished figures to satisfy a check.
-When a figure drifts, consult the SKILL's drift-fix table (跑偏原因与修法)
-and fix one cause at a time instead of re-rolling the model repeatedly.
+## 5. Previews and delivery
 
-## 5. Deliver
+```bash
+python3 scripts/render_preview.py --figures /app/output/figures/*.svg \
+  --out-dir /app/output/figures --report reports/previews.json
+# -> { "status": "ok", "renderers_available": ["chrome"], "previews": [
+#      { "figure": "series_a.svg", "exit_code": 0, "png_sha256": "..." } ] }
+```
 
-`figures/*.svg` + PNG previews, `style_config.json`, `asset_mapping.json`,
-`color_map.json`, `reports/`, and `result.json` with `case_id`, `status`,
-`figures`, `style_config`, `asset_mapping`, `uncertainty`, `exceptions`.
+Exit 3 = no renderer available: keep the SVGs, record the limitation in
+`result.json.uncertainty`; never fake a PNG.
 
-Before finishing, re-check the Step 0 contract checklist field by field: every
-mandatory `output_contract` field must be present in `result.json` with a real
-value. Add any missing field now.
-
-The prompt proves the model was driven by one shared style + the correct
-materials; the two checks prove the series is style-consistent and the content
-counts still match.
+`result.json`: `case_id` + every mandatory contract field + `status`,
+`figures` (with per-figure `model_edit_tested`), `style_config`,
+`asset_mapping`, `verification`, `uncertainty`, `exceptions`. Before
+delivering, re-read and re-parse it: every mandatory field present with a real
+value, every referenced file exists.
