@@ -88,12 +88,28 @@ slide, set `layout` to the chosen layout's index or name; put the one-line claim
 as the title and the phrases as bullets; attach evidence and notes. Mark each
 figure `mode: redraw|cite` and keep the paper's own figure number and caption.
 
-### Phase 3 — Build the deck
+### Phase 3 — Coverage gate, then build
+
+First run the coverage gate on the outline (cheap, no pptx needed) — it checks
+that every stated requirement lands on a slide, every non-trivial number on
+the slides appears in the paper text, every slide has located evidence, and
+the slide count meets the case's declared count (a short deck is a hard gap —
+pad the outline before building):
+
+```bash
+python3 scripts/coverage_gate.py --outline deck_outline.json \
+  --paper /app/work/paper.txt --case /input/case.json \
+  --task-md /input/task.md --out /app/output/coverage_report.json
+```
+
+Then build, passing `--case` so every field the case's `output_contract`
+declares is filled at the `result.json` root with real values (unproduced
+fields are named in `contract_fields.unpopulated`, never fabricated):
 
 ```bash
 python3 scripts/build_deck.py --outline deck_outline.json \
   --template /app/work/template.pptx --output /app/output/deck.pptx \
-  --work-dir /app/work
+  --work-dir /app/work --case /input/case.json
 ```
 
 `build_deck.py` fills the title/body placeholders, leveled bullets, speaker
@@ -212,9 +228,13 @@ declares. When no contract is declared, use:
 ## Using the bundled tools
 
 - `scripts/inspect_template.py <template.pptx> -o template_report.json`
-- `scripts/build_deck.py --outline <json> --template <template.pptx|blank> --output <deck.pptx> --work-dir <dir>`
+- `scripts/coverage_gate.py --outline <json> --paper <paper.txt> --case <case.json> --task-md <task.md> --out coverage_report.json`
+  (requirements coverage, number provenance vs the paper, evidence closure,
+  slide-count coverage; runs on the outline before the build)
+- `scripts/build_deck.py --outline <json> --template <template.pptx|blank> --output <deck.pptx> --work-dir <dir> [--case case.json]`
   (proportional figure insertion with body narrowing; also writes
-  `deck.layout_map.json` — the per-slide inheritance record)
+  `deck.layout_map.json` — the per-slide inheritance record; `--case` fills
+  every output_contract field at the result root)
 - `scripts/set_theme.py <deck.pptx> --major-font F --minor-font F --ea-font F -o theme_change.json`
   (deck-wide font management via the master theme)
 - `scripts/check_deck.py <deck.pptx> --template-report template_report.json --min-font-pt 14 -o deck_check.json`

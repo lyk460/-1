@@ -33,5 +33,7 @@
 - **主题级整册改字体**：`set_theme.py` 将主题 major 字体 Calibri→Georgia（theme1/theme2 同时改写），重开文件后探查确认生效且文件完整，before/after 记录落盘；初版 Windows 临时文件句柄缺陷已修复（同目录临时文件 + 原子替换）。
 - **原稿 vs 新稿对照**：`diff_decks.py` 对仅备注不同的一对 deck 正确报出该页 `notes` 变化；对仅主题字体不同的一对 deck 正确报出结构零变化（主题级改动不出现在逐页 diff，符合语义）。
 - **图文重叠修复**：插图时正文占位符收窄至 4.6in（右缘 5.10in），图片左缘 5.20in，重叠检查通过。
+- **覆盖闸门（v2 新增）**：`coverage_gate.py` 在构建前的大纲层面检查四件事——题面需求逐条落页（token 重叠判定）、页面上非平凡数字必须在论文原文出现（负向注入同 ppt 包已验证编造数字唯一指名、真实数字零误伤）、每页带定位证据、**页数满足案例声明**（本地实测：案例要求 5 页而大纲仅 2 页 → hard gap 指名，rc=1）；修完大纲再构建，属内容修复而非校验仪式。
+- **契约填充（v2 新增）**：`build_deck.py --case` 读取案例 `output_contract`（list/dict/JSON-Schema/string 四形态归一），声明字段以真实值落 `result.json` 根层（本地实测 8/8 字段 populated）；产不出的字段具名 `unpopulated` + `uncertainty`，与既有根键冲突的保留至 `contract_field_values`，均不编造。
 
 已知限制：文本溢出检查为字符数启发式（明确标注）；`check_export.py` 的逐页文本核对依次尝试 pypdf/pdftotext/原始流解压三种提取方式，均标注为启发式；PDF 渲染本身依赖运行环境 office renderer。这些在 `SKILL.md` 与脚本注释中均已写明。

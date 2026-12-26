@@ -258,6 +258,64 @@ def build(outline, template_path, output_path, work_dir="."):
     return emap, summary, lmap
 
 
+def normalize_contract(raw):
+    """Accept dict / list / JSON-Schema / JSON-string contract; return field list."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            return [raw] if raw.strip() else []
+    if isinstance(raw, list):
+        out = []
+        for item in raw:
+            if isinstance(item, str):
+                out.append(item)
+            elif isinstance(item, dict):
+                out.append(item.get("name") or item.get("field") or "")
+        return [f for f in out if f]
+    if isinstance(raw, dict):
+        if "properties" in raw:
+            req = raw.get("required") or []
+            return list(req) or list(raw["properties"].keys())
+        if "fields" in raw:
+            return normalize_contract(raw["fields"])
+        return list(raw.keys())
+    return []
+
+
+def fill_contract(fields, ctx):
+    """Fill declared contract fields with real values from the build context."""
+    providers = {
+        "case_id": lambda: ctx.get("case_id"),
+        "status": lambda: ctx.get("status"),
+        "deck": lambda: ctx.get("output"),
+        "output": lambda: ctx.get("output"),
+        "presentation": lambda: ctx.get("output"),
+        "evidence_map": lambda: ctx.get("evidence_map"),
+        "layout_map": lambda: ctx.get("layout_map"),
+        "summary": lambda: ctx.get("summary_path"),
+        "uncertainty": lambda: ctx.get("uncertainty") or [],
+        "exceptions": lambda: ctx.get("exceptions") or [],
+        "render": lambda: ctx.get("render"),
+        "pdf": lambda: ctx.get("render"),
+        "figures": lambda: ctx.get("figures") or [],
+        "sources": lambda: ctx.get("sources") or [],
+    }
+    values, unpopulated = {}, []
+    for f in fields:
+        if f in providers:
+            v = providers[f]()
+            if v is not None:
+                values[f] = v
+            else:
+                unpopulated.append(f)
+        else:
+            unpopulated.append(f)
+    return values, unpopulated
+
+
 def main():
     ap = argparse.ArgumentParser(description="Academic deck builder")
     ap.add_argument("--outline", required=True)
@@ -267,6 +325,8 @@ def main():
     ap.add_argument("--evidence-map", default="")
     ap.add_argument("--summary", default="")
     ap.add_argument("--layout-map", default="")
+    ap.add_argument("--case", default="",
+                    help="case.json path: output_contract fields are filled at the result root")
     args = ap.parse_args()
 
     outline = json.loads(Path(args.outline).read_text(encoding="utf-8"))
@@ -279,10 +339,40 @@ def main():
     sum_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     lmap_path.write_text(json.dumps(lmap, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    result = {"case_id": outline.get("case_id", ""), "status": "success",
-              "output": args.output, "evidence_map": str(emap_path),
+    status = "partial" if summary["exceptions"] else "success"
+    result = {"case_id": outline.get("case_id", ""), "status": status,
+              "output": args.output, "deck": args.output,
+              "evidence_map": str(emap_path),
               "layout_map": str(lmap_path), "summary": summary,
               "uncertainty": [], "exceptions": summary["exceptions"]}
+
+    # fill every field the case's output_contract declares, at the ROOT level
+    if args.case:
+        try:
+            case = json.loads(Path(args.case).read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            case = {}
+        fields = normalize_contract(case.get("output_contract"))
+        if fields:
+            ctx = dict(result)
+            ctx["summary_path"] = str(sum_path)
+            ctx["figures"] = [m.get("image") for m in lmap.get("slides", [])
+                              if m.get("image")]
+            values, unpopulated = fill_contract(fields, ctx)
+            conflicts = []
+            for k, v in values.items():
+                if k in result and result[k] != v:
+                    conflicts.append({"field": k, "kept": "existing root value"})
+                    result.setdefault("contract_field_values", {})[k] = v
+                else:
+                    result[k] = v
+            result["contract_fields"] = {"declared": fields,
+                                         "populated": sorted(values.keys()),
+                                         "unpopulated": unpopulated,
+                                         "conflicts": conflicts}
+            if unpopulated:
+                result["uncertainty"] = result["uncertainty"] + [
+                    f"contract field not produced by this run: {f}" for f in unpopulated]
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
