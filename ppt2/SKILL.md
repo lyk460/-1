@@ -58,8 +58,18 @@ versioning, and export — while keeping every page traceable to the source.
 ## Workflow
 
 ### Phase 0 — Inventory
-List the material, template, constraints, and the edit instruction (compress /
-expand / audience / language / figure list). Record the source's figure/table
+Discover the actual inputs by structure, not by guessing paths:
+
+```bash
+python3 scripts/discover.py --root /input --out /app/work/discovery.json
+```
+
+`found` → use directly; `ambiguous` → choose explicitly (never guess);
+`not_found` → degrade honestly per `next_action` (no template → built-in
+blank layouts + exception; no starting deck → build new; no paper → numbers
+audit degrades to not_checked). Then list the material, template, constraints
+(audience/time/slide count), and the edit instruction (compress / expand /
+audience / language / figure list). Record the source's figure/table
 structure.
 
 ### Phase 1 — Generate the outline (v1)
@@ -134,6 +144,8 @@ python3 scripts/check_deck.py /app/output/deck.pptx \
   --material /app/work/material.txt -o /app/output/deck_check.json
 python3 scripts/check_export.py --deck /app/output/deck.pptx \
   --pdf /app/output/deck.pdf -o /app/output/export_check.json
+python3 scripts/scan_placeholders.py --deck /app/output/deck.pptx \
+  --json /app/output/placeholder_scan.json
 ```
 
 `check_deck.py`: overflow estimate, fonts on theme, layouts from the template,
@@ -142,8 +154,13 @@ is looked up in the source text; unmatched tokens are listed per slide in
 `numbers_unmatched` (potential typo, memory-rounding, or fabrication). Review
 every unmatched number: fix it, re-locate the source and add it to `evidence`,
 or justify a derived value in the notes. `check_export.py`: PDF pages = slides,
-aspect unchanged, fonts embedded, no pictures lost, no blank text page. If a
-page broke, fix the outline and re-commit (so the fix is versioned too).
+aspect unchanged, fonts embedded, no pictures lost, no blank text page.
+`scan_placeholders.py` is a **hard gate**: any residual lorem / TODO / TBD /
+`[insert]` / `<placeholder>` / 待填写-style text in slides, tables or notes is
+named per slide — replace it with real content or delete it and re-run;
+**never deliver a deck with placeholder residue** (deliver `partial` with the
+hit list if you cannot fix it in budget). If a page broke, fix the outline and
+re-commit (so the fix is versioned too).
 
 ### Phase 5 — Iterate and roll back
 For each round, commit a new version. To undo a bad edit:
@@ -156,33 +173,17 @@ python3 scripts/deck_workspace.py -w /app/work/deck_ws rollback --to v1
 changed. The current version is always `/app/work/deck_ws/current.json`.
 
 ### Phase 6 — Deliver under `/app/output`
-- `deck.pptx` — editable deck (current version).
-- `deck.pdf` — rendered preview.
-- `deck.evidence_map.json` — per-slide source locations.
-- `deck.layout_map.json` — per-slide template inheritance record.
-- `deck.summary.json` — slide/notes/evidence coverage + checks.
-- `template_report.json`, `deck_check.json`, `export_check.json`.
-- `versions/`, `diffs/`, `history.json` — the iteration record.
-- `result.json` — `case_id` + `output_contract` fields + `status`, `deck`,
-  `evidence_map`, `versions`, `render`, `uncertainty`, `exceptions`.
-
-## Output contract
-
-`result.json` must contain `case_id` and every field the case's `output_contract`
-declares. When no contract is declared, use:
-
-```json
-{
-  "case_id": "…",
-  "status": "success | partial | failed",
-  "deck": "…",
-  "evidence_map": "…",
-  "versions": "…",
-  "render": "…",
-  "uncertainty": [],
-  "exceptions": []
-}
-```
+- `deck.pptx` — editable deck (current version); `deck.pdf` — rendered preview.
+- `deck.evidence_map.json` — per-slide source locations;
+  `deck.layout_map.json` — per-slide template inheritance record;
+  `deck.summary.json` — slide/notes/evidence coverage + checks;
+  `placeholder_scan.json` — the hard-gate result.
+- `template_report.json`, `deck_check.json`, `export_check.json`;
+  `versions/`, `diffs/`, `history.json` — the iteration record.
+- `result.json` — `case_id` + every field the case's `output_contract`
+  declares (each with a real value, re-checked field by field) + `status`,
+  `deck`, `evidence_map`, `versions`, `render`, `uncertainty`, `exceptions`.
+  When no contract is declared, use exactly these fields and say so.
 
 ## Exception handling
 
@@ -203,6 +204,9 @@ declares. When no contract is declared, use:
 
 - `scripts/deck_workspace.py` — versioning: `init`, `commit`, `diff`, `rollback`, `log`
   (per-slide diff covers title/claim/bullets/notes/figures/evidence).
+- `scripts/discover.py --root /input --out discovery.json`
+  (structural discovery of template / starting deck / paper; ambiguous → choose
+  explicitly, not_found → honest degradation).
 - `scripts/inspect_template.py <template.pptx> -o template_report.json`
 - `scripts/build_deck.py --outline <json> --template <template.pptx|blank> --output <deck.pptx> --work-dir <dir>`
   (proportional figure insertion; per-slide citation line rendered on the slide;
@@ -211,6 +215,8 @@ declares. When no contract is declared, use:
 - `scripts/check_deck.py <deck.pptx> --template-report template_report.json --min-font-pt 14 [--material material.txt] -o deck_check.json`
   (`--material` enables the numbers audit: unmatched slide numbers listed per slide)
 - `scripts/check_export.py --deck <deck.pptx> --pdf <deck.pdf> -o export_check.json`
+- `scripts/scan_placeholders.py --deck <deck.pptx> --json placeholder_scan.json`
+  (hard gate: residual lorem/TODO/TBD/[insert]/待填写 etc. named per slide)
 - Dependencies: `python-pptx` (`pip install python-pptx` if missing).
 
 See `examples/minimal_example.md` for a complete call and illustrative output.
