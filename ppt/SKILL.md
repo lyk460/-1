@@ -126,16 +126,40 @@ If the template argument is `blank`, a default deck is created. The script:
   `deck.layout_map.json` (per-slide master/layout/placeholder inheritance),
   and `deck.summary.json` (coverage + checks + exceptions).
 
-### Phase 5 — Preview (optional, once)
+### Phase 5 — Coverage gate (before any export)
+
+`check_deck.py` answers "is what is on the slides true?"; the coverage gate
+answers the complementary question the task also asks: "is everything that was
+asked for actually on the slides, with a source?". Extract the paper text
+(`pdftotext` or copy the text file) to `/app/work/paper.txt`, then:
+
+```bash
+python3 scripts/coverage_gate.py --outline deck_outline.json \
+  --paper /app/work/paper.txt --case /input/case.json \
+  --task-md /input/task.md --out /app/output/coverage_report.json
+```
+
+Four checks: every requirement in case.json / task.md is answered by some
+slide (token overlap, named per requirement); every non-trivial number on the
+slides appears in the paper text (a number the paper does not contain is a
+fabrication, typo, or memory-rounding — fix it or remove it); every slide
+carries a located evidence entry; every placed figure has matching evidence.
+Any hard gap (exit 1) must be fixed in the outline and re-built before
+delivery — a deck that leaves a stated requirement unanswered loses points no
+matter how good its slides look.
+
+### Phase 6 — Preview (optional, once)
 Export `deck.pdf` with the office renderer if it is reachable. If the render
 fails, keep the editable deck and record the failure — do not loop.
 
-### Phase 6 — Deliver under `/app/output`
+### Phase 7 — Deliver under `/app/output`
 - `deck.pptx` — the editable deck.
 - `deck.pdf` — the rendered preview (when produced).
 - `deck.evidence_map.json` — per-slide paper locations.
 - `deck.layout_map.json` — per-slide template inheritance record.
 - `deck.summary.json` — slide/notes/evidence coverage + checks + exceptions.
+- `coverage_report.json` — the coverage gate result (must be clean or every
+  gap explained in `exceptions`).
 - `result.json` — `case_id` + `output_contract` fields + `status`, `deck`,
   `evidence_map`, `render`, `uncertainty`, `exceptions`.
 
@@ -175,9 +199,16 @@ declares. When no contract is declared, use:
 **Mandatory (once per case):**
 
 ```bash
+python3 scripts/coverage_gate.py --outline deck_outline.json \
+  --paper /app/work/paper.txt --case /input/case.json \
+  --task-md /input/task.md --out /app/output/coverage_report.json
 python3 scripts/build_deck.py --outline deck_outline.json \
   --template <template.pptx|blank> --output <deck.pptx> --work-dir <dir>
 ```
+
+`coverage_gate.py` runs on the outline (no pptx needed, cheap): requirements
+coverage, number provenance against the paper text, evidence closure. Fix
+hard gaps in the outline, then build.
 
 Dependency: `python-pptx`. If it is not installed, run `pip install
 python-pptx` once before building; the script reports a clear error if the
