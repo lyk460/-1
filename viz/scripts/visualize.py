@@ -8,8 +8,7 @@ PNG preview, and writes result.json / report.md / provenance.json so every visua
 element can be traced back to the source data.
 
 Dependencies: numpy, scipy, matplotlib (scientific-python). Stdlib sqlite3/csv.
-Deterministic: no unseeded randomness; point-overlay jitter uses a fixed seed;
-stable group ordering.
+Deterministic: no random sampling; stable group ordering.
 """
 import argparse
 import csv
@@ -18,25 +17,15 @@ import hashlib
 import json
 import math
 import sqlite3
-import sys
 from pathlib import Path
-
-# Captions carry non-ASCII marks (×, ±, R², CJK); force UTF-8 stdout so the
-# result JSON prints cleanly even on a GBK locale console.
-try:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-except Exception:  # noqa: BLE001
-    pass
 
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import matplotlib.colors as mcolors
 from scipy import stats
 
-SCRIPT_VERSION = "1.1.0"
+SCRIPT_VERSION = "1.0.0"
 
 # Colorblind-safe + grayscale-distinguishable categorical palette (Okabe-Ito).
 PALETTE = ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9",
@@ -114,6 +103,71 @@ def try_datetime(x):
         return None
 
 
+_MISSING_SENTINELS = {"na", "n/a", "nan", "null", "none", "-", "?", "--"}
+
+
+def classify_cell(v):
+    """Classify one raw cell: empty / missing_sentinel / invalid_numeric /
+    real_zero / nonzero. A cell that parses as numeric 0 is a REAL zero, not
+    missing; empty/sentinel/unparseable cells are missing, never imputed."""
+    if v is None:
+        return "empty"
+    s = str(v).strip()
+    if s == "":
+        return "empty"
+    if s.lower() in _MISSING_SENTINELS:
+        return "missing_sentinel"
+    f = try_float(v)
+    if f is None:
+        return "invalid_numeric"
+    return "real_zero" if f == 0 else "nonzero"
+
+
+def build_missing_zero_tracking(cols, rows):
+    """Per-column ledger separating empty/missing cells from real zeros.
+
+    Active ONLY when the dataset actually contains real zeros — when it does
+    not, the ledger is omitted entirely so outputs stay byte-identical to the
+    pre-tracking behavior. Only numeric columns are tracked: text in a
+    categorical column is a label, not an invalid number."""
+    ca = col_arrays(cols, rows)
+    per_col = {}
+    total_zero = 0
+    for c in cols:
+        nonempty = [v for v in ca[c] if str(v).strip() != ""]
+        parseable = sum(1 for v in nonempty if try_float(v) is not None)
+        if not nonempty or parseable < max(1, len(nonempty) // 2):
+            continue  # categorical/text column: labels, not numbers
+        counts = {"empty_cells": 0, "missing_sentinels": 0, "invalid_numeric": 0,
+                  "missing_total": 0, "real_zero": 0, "nonzero": 0}
+        for v in ca[c]:
+            k = classify_cell(v)
+            if k == "empty":
+                counts["empty_cells"] += 1
+            elif k == "missing_sentinel":
+                counts["missing_sentinels"] += 1
+            elif k == "invalid_numeric":
+                counts["invalid_numeric"] += 1
+            elif k == "real_zero":
+                counts["real_zero"] += 1
+            else:
+                counts["nonzero"] += 1
+        counts["missing_total"] = (counts["empty_cells"] + counts["missing_sentinels"]
+                                   + counts["invalid_numeric"])
+        per_col[c] = counts
+        total_zero += counts["real_zero"]
+    if total_zero == 0:
+        return None
+    return {"active": True, "per_column": per_col,
+            "dataset_totals": {k: sum(per_col[c][k] for c in per_col)
+                               for k in ("empty_cells", "missing_sentinels",
+                                         "invalid_numeric", "missing_total",
+                                         "real_zero", "nonzero")},
+            "note": ("empty cells / missing sentinels / invalid numerics are dropped "
+                     "complete-case, never imputed as 0; cells parsing as numeric 0 are "
+                     "real zeros and stay in statistics and plots")}
+
+
 def rel_luminance(hex_color):
     """sRGB relative luminance in [0,1] for grayscale-distinguishability checks."""
     h = hex_color.lstrip("#")
@@ -131,54 +185,6 @@ def grayscale_check(n_colors):
         if gap < 0.1:
             ok = False
     return {"grayscale_ok": ok, "luminance_gaps": pairs}
-
-
-_STRIP_SEED = 20260723  # fixed seed: jitter is deterministic across reruns
-_STRIP_MAX = 2000       # cap points per group; subsample deterministically above it
-
-
-def _strip_points(ax, groups, positions, color="#222222", alpha=0.45):
-    """Overlay raw observations with deterministic seeded jitter.
-
-    Aggregates must not hide the distribution: every plotted point is a real
-    row. Seeded RNG keeps the figure byte-stable across reruns; groups larger
-    than _STRIP_MAX are subsampled deterministically and the fact is reported
-    by the caller in the caption info.
-    """
-    rng = np.random.default_rng(_STRIP_SEED)
-    shown = 0
-    subsampled = False
-    for pos, vals in zip(positions, groups):
-        vals = [v for v in vals if v is not None]
-        if not vals:
-            continue
-        if len(vals) > _STRIP_MAX:
-            idx = np.sort(rng.choice(len(vals), _STRIP_MAX, replace=False))
-            vals = [vals[i] for i in idx]
-            subsampled = True
-        jitter = rng.uniform(-0.09, 0.09, size=len(vals))
-        ax.scatter(np.full(len(vals), float(pos)) + jitter, vals,
-                   s=4, color=color, alpha=alpha, edgecolor="none", zorder=3)
-        shown += len(vals)
-    return shown, subsampled
-
-
-def _fit_ols(ax, xs, ys, color):
-    """Draw an OLS regression line; return slope/intercept/R² or None."""
-    if len(xs) < 3:
-        return None
-    xa = np.asarray(xs, dtype=float)
-    ya = np.asarray(ys, dtype=float)
-    slope, intercept = np.polyfit(xa, ya, 1)
-    xline = np.linspace(xa.min(), xa.max(), 50)
-    ax.plot(xline, slope * xline + intercept, color=color, linewidth=1.0,
-            linestyle="--", alpha=0.9, zorder=4)
-    yhat = slope * xa + intercept
-    ss_res = float(np.sum((ya - yhat) ** 2))
-    ss_tot = float(np.sum((ya - ya.mean()) ** 2))
-    r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
-    return {"slope": round(float(slope), 4), "intercept": round(float(intercept), 4),
-            "r_squared": round(r2, 4)}
 
 
 def fmt_p(p):
@@ -371,11 +377,6 @@ def plot_bar(fig, ax, ca, spec):
                   yerr=errs, capsize=2.5, color=PALETTE[:len(cats)],
                   edgecolor="black", linewidth=0.5, error_kw={"linewidth": 0.7})
     ax.set_ylim(0, None)  # no truncated baseline for bars
-    points_shown = 0
-    points_subsampled = False
-    if spec.get("show_points", True):  # raw observations over the aggregates
-        points_shown, points_subsampled = _strip_points(
-            ax, groups, list(range(len(cats))))
     _setup_axes(ax, spec, x, y)
     rotated = False
     if len(cats) > 8:  # too many categories: rotate instead of cramming
@@ -391,7 +392,6 @@ def plot_bar(fig, ax, ca, spec):
             "errorbar": err_label(errtype), "overall_test": overall,
             "significant_pairs": [p for p in pairs if p["p"] is not None and p["p"] < 0.05],
             "annotate": annotate, "labels_rotated": rotated,
-            "points_shown": points_shown, "points_subsampled": points_subsampled,
             "grayscale": grayscale_check(len(cats))}
 
 
@@ -438,18 +438,12 @@ def plot_box(fig, ax, ca, spec):
     for patch, c in zip(bp["boxes"], PALETTE[:len(cats)]):
         patch.set_facecolor(c)
         patch.set_alpha(0.7)
-    points_shown = 0
-    points_subsampled = False
-    if spec.get("show_points", True):  # raw observations over the boxes
-        points_shown, points_subsampled = _strip_points(
-            ax, data, list(range(1, len(cats) + 1)))
     _setup_axes(ax, spec, x, y)
     overall, pairs = group_significance(data, cats)
     return {"type": "box", "groups": cats,
             "n_per_group": {c: len(g) for c, g in zip(cats, data)},
             "overall_test": overall,
             "significant_pairs": [p for p in pairs if p["p"] is not None and p["p"] < 0.05],
-            "points_shown": points_shown, "points_subsampled": points_subsampled,
             "grayscale": grayscale_check(len(cats))}
 
 
@@ -463,26 +457,18 @@ def plot_violin(fig, ax, ca, spec):
     for pc, c in zip(parts["bodies"], PALETTE[:len(cats)]):
         pc.set_facecolor(c)
         pc.set_alpha(0.6)
-    points_shown = 0
-    points_subsampled = False
-    if spec.get("show_points", True):  # raw observations over the violins
-        points_shown, points_subsampled = _strip_points(
-            ax, data, list(range(1, len(cats) + 1)))
     ax.set_xticks(range(1, len(cats) + 1))
     ax.set_xticklabels(cats)
     _setup_axes(ax, spec, x, y)
     return {"type": "violin", "groups": cats,
-            "n_per_group": {c: len(g) for c, g in zip(cats, data)},
-            "points_shown": points_shown, "points_subsampled": points_subsampled}
+            "n_per_group": {c: len(g) for c, g in zip(cats, data)}}
 
 
 def plot_scatter(fig, ax, ca, spec):
     x, y, hue = spec.get("x"), spec.get("y"), spec.get("hue")
-    want_fit = spec.get("fit", True)
     xs = [try_float(v) for v in ca[x]]
     ys = [try_float(v) for v in ca[y]]
     pts = [(a, b) for a, b in zip(xs, ys) if a is not None and b is not None]
-    fits = {}
     if hue:
         cats = sorted({str(v).strip() for v in ca[hue] if str(v).strip() != ""})
         for i, c in enumerate(cats):
@@ -492,27 +478,16 @@ def plot_scatter(fig, ax, ca, spec):
                   and str(h).strip() == c and b is not None]
             ax.scatter(px, py, s=10, color=PALETTE[i % len(PALETTE)],
                        label=c, alpha=0.8, edgecolor="none")
-            if want_fit:  # per-group OLS trend line in the group color
-                f = _fit_ols(ax, px, py, PALETTE[i % len(PALETTE)])
-                if f:
-                    fits[c] = f
         ax.legend(title=hue, frameon=False)
     else:
         ax.scatter([a for a, b in pts], [b for a, b in pts], s=10,
                    color=PALETTE[0], alpha=0.8, edgecolor="none")
-        if want_fit:
-            f = _fit_ols(ax, [a for a, b in pts], [b for a, b in pts], "#222222")
-            if f:
-                fits["overall"] = f
     _setup_axes(ax, spec, x, y)
-    r2_overall = None
     if x is not None and y is not None:
         r, p = stats.pearsonr([a for a, b in pts], [b for a, b in pts])
-        r2_overall = round(r * r, 4)
-        ax.text(0.03, 0.97, f"Pearson r={r:.2f}, R\u00b2={r2_overall:.2f}, {fmt_p(p)}",
+        ax.text(0.03, 0.97, f"Pearson r={r:.2f}, {fmt_p(p)}",
                 transform=ax.transAxes, va="top", ha="left", fontsize=7)
-    return {"type": "scatter", "n_points": len(pts),
-            "pearson_r2": r2_overall, "ols_fit": fits}
+    return {"type": "scatter", "n_points": len(pts)}
 
 
 def plot_line(fig, ax, ca, spec):
@@ -523,37 +498,44 @@ def plot_line(fig, ax, ca, spec):
         try_datetime(v) is not None for v in ca[x])
     if x_is_datetime:
         xs = [try_datetime(v) for v in ca[x]]
-        pts = [(a, b) for a, b in zip(xs, ys) if a is not None and b is not None]
+        # break the line at missing y (never connect across a gap); real zeros
+        # stay as points at y=0
+        pts = [(a, b) for a, b in zip(xs, ys) if a is not None]
         pts.sort(key=lambda t: t[0])
-        ax.plot([p[0] for p in pts], [p[1] for p in pts], marker="o",
-                markersize=3, linewidth=0.9, color=PALETTE[0])
+        gaps = sum(1 for _, b in pts if b is None)
+        ax.plot([p[0] for p in pts],
+                [p[1] if p[1] is not None else float("nan") for p in pts],
+                marker="o", markersize=3, linewidth=0.9, color=PALETTE[0])
         fig.autofmt_xdate(rotation=30)
         ax.set_xlabel((spec.get("xlabel") or str(x)) +
                       (f" ({spec['xunit']})" if spec.get("xunit") else ""))
         yl = spec.get("ylabel") or str(y)
         ax.set_ylabel(yl + (f" ({spec['yunit']})" if spec.get("yunit") else ""))
-        return {"type": "line", "x_kind": "datetime", "n_points": len(pts)}
-    order = sorted(range(len(xs_num)), key=lambda i: (xs_num[i] is None, xs_num[i]))
-    ax.plot([xs_num[i] for i in order], [ys[i] for i in order], marker="o",
-            markersize=3, linewidth=0.9, color=PALETTE[0])
+        return {"type": "line", "x_kind": "datetime",
+                "n_points": sum(1 for _, b in pts if b is not None),
+                "line_gaps": gaps}
+    # numeric x: same gap rule — sort by x, NaN at missing y breaks the line
+    pts = [(a, b) for a, b in zip(xs_num, ys) if a is not None]
+    pts.sort(key=lambda t: t[0])
+    gaps = sum(1 for _, b in pts if b is None)
+    ax.plot([p[0] for p in pts],
+            [p[1] if p[1] is not None else float("nan") for p in pts],
+            marker="o", markersize=3, linewidth=0.9, color=PALETTE[0])
     _setup_axes(ax, spec, x, y)
     return {"type": "line", "x_kind": "numeric",
-            "n_points": sum(1 for a in xs_num if a is not None)}
+            "n_points": sum(1 for a, b in pts if b is not None),
+            "line_gaps": gaps}
 
 
 def plot_hist(fig, ax, ca, spec):
     x = spec.get("x")
     vals = [try_float(v) for v in ca[x]]
     vals = [v for v in vals if v is not None]
-    bins = int(spec.get("bins", 20))
-    counts, edges, _ = ax.hist(vals, bins=bins, color=PALETTE[0], alpha=0.8,
-                               edgecolor="black", linewidth=0.4)
+    ax.hist(vals, bins=spec.get("bins", 20), color=PALETTE[0], alpha=0.8,
+            edgecolor="black", linewidth=0.4)
     _setup_axes(ax, spec, x, None)
     ax.set_ylabel("Count")
-    # record the binning rule: a histogram's shape depends on it
-    return {"type": "histogram", "n": len(vals), "bins": bins,
-            "bin_width": round(float(edges[1] - edges[0]), 4) if len(edges) > 1 else None,
-            "range": [round(float(edges[0]), 4), round(float(edges[-1]), 4)]}
+    return {"type": "histogram", "n": len(vals)}
 
 
 def plot_heatmap(fig, ax, ca, spec):
@@ -562,10 +544,7 @@ def plot_heatmap(fig, ax, ca, spec):
     mat = np.array([[try_float(v) for v in ca[c]] for c in cols], dtype=float).T
     mat = mat[~np.isnan(mat).any(axis=1)]
     cm = np.corrcoef(mat, rowvar=False)
-    # Correlations are diverging data: a diverging map centered at 0 keeps the
-    # sign readable; a sequential map (e.g. viridis) would not.
-    norm = mcolors.TwoSlopeNorm(vmin=-1, vcenter=0, vmax=1)
-    im = ax.imshow(cm, cmap="RdBu_r", norm=norm)
+    im = ax.imshow(cm, cmap="viridis", vmin=-1, vmax=1)
     ax.set_xticks(range(len(cols)))
     ax.set_yticks(range(len(cols)))
     ax.set_xticklabels(cols, rotation=45, ha="right")
@@ -573,11 +552,8 @@ def plot_heatmap(fig, ax, ca, spec):
     fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label="Pearson r")
     for i in range(len(cols)):
         for j in range(len(cols)):
-            # switch annotation color where the diverging background gets dark
-            txt_color = "white" if abs(cm[i, j]) >= 0.6 else "black"
-            ax.text(j, i, f"{cm[i, j]:.2f}", ha="center", va="center",
-                    fontsize=5, color=txt_color)
-    return {"type": "heatmap", "columns": cols, "scale": "diverging (RdBu_r, center 0)"}
+            ax.text(j, i, f"{cm[i, j]:.2f}", ha="center", va="center", fontsize=5)
+    return {"type": "heatmap", "columns": cols}
 
 
 def _is_numeric(vals):
@@ -709,9 +685,6 @@ BUILDERS = {
     "bar": plot_bar, "box": plot_box, "violin": plot_violin,
     "scatter": plot_scatter, "line": plot_line, "histogram": plot_hist,
     "heatmap": plot_heatmap,
-    # common aliases an agent may write
-    "hist": plot_hist, "boxplot": plot_box, "barplot": plot_bar,
-    "corr": plot_heatmap, "correlation": plot_heatmap,
 }
 
 
@@ -727,15 +700,6 @@ def build_caption(spec, info):
             lines.append(f"n per group: {n}.")
         if t == "bar" and err:
             lines.append(f"Bars show mean ± {err}.")
-        if t == "box":
-            lines.append("Box shows median and IQR; whiskers extend to 1.5×IQR.")
-        if t == "violin":
-            lines.append("Violin shows the kernel density estimate; inner mark is the median.")
-        if info.get("points_shown"):
-            note = f"Points are the {info['points_shown']} raw observations"
-            if info.get("points_subsampled"):
-                note += " (deterministically subsampled)"
-            lines.append(note + ".")
         ot = info.get("overall_test")
         if ot:
             lines.append(f"{ot['method']}: {fmt_p(ot['p'])}.")
@@ -745,21 +709,15 @@ def build_caption(spec, info):
                 f"{p['pair'][0]} vs {p['pair'][1]} ({stars(p['p'])})" for p in sp) + ".")
     elif t == "scatter":
         lines.append(f"n = {info.get('n_points')} points.")
-        fit = (info.get("ols_fit") or {}).get("overall")
-        if fit:
-            lines.append(f"OLS fit: slope={fit['slope']}, R²={fit['r_squared']}.")
-        elif info.get("pearson_r2") is not None:
-            lines.append(f"Pearson R²={info['pearson_r2']}.")
     elif t == "line":
         lines.append(f"n = {info.get('n_points')} points.")
+        if info.get("line_gaps"):
+            lines.append(f"Line breaks at {info['line_gaps']} missing point(s); "
+                         "gaps are never connected.")
     elif t == "histogram":
         lines.append(f"n = {info.get('n')}.")
-        if info.get("bins"):
-            lines.append(f"Histogram: {info['bins']} equal-width bins"
-                         + (f" (width {info['bin_width']})" if info.get("bin_width") else "") + ".")
-    elif t == "heatmap":
-        if info.get("scale"):
-            lines.append(f"Color scale: {info['scale']}.")
+    if info.get("missing_zero_note"):
+        lines.append(info["missing_zero_note"])
     if spec.get("source"):
         lines.append(f"Source: {spec['source']}.")
     return " ".join(lines)
@@ -775,6 +733,10 @@ def main():
     ap.add_argument("--purpose", default="",
                     help="analysis purpose for --recommend (comparison|distribution|correlation|trend|composition)")
     args = ap.parse_args()
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        pass
 
     plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
     work_dir = Path(args.work_dir)
@@ -786,6 +748,10 @@ def main():
     cols, rows, table = load_data(data_cfg, work_dir)
     ca = col_arrays(cols, rows)
     dq = data_quality(cols, rows)
+    # R4: empty/missing vs real-zero ledger — only when real zeros exist
+    mz = build_missing_zero_tracking(cols, rows)
+    if mz:
+        dq["missing_zero_tracking"] = mz
 
     if args.recommend:
         rec = recommend_charts(classify_columns(cols, rows),
@@ -823,6 +789,16 @@ def main():
             plt.close(fig)
             continue
         info["id"] = spec.get("id", f"fig{idx+1}")
+        if mz:
+            used = [spec.get("x"), spec.get("y")] + list(spec.get("columns") or [])
+            used = [u for u in used if u in (mz.get("per_column") or {})]
+            if used:
+                um = sum(mz["per_column"][u]["missing_total"] for u in used)
+                uz = sum(mz["per_column"][u]["real_zero"] for u in used)
+                info["missing_zero_note"] = (
+                    f"Data policy: {um} empty/missing cell(s) dropped complete-case "
+                    f"(never imputed as 0); {uz} real zero(s) kept in statistics "
+                    f"and plotted.")
         panel = spec.get("panel")
         if panel:  # panel numbering: bold letter at the top-left corner
             ax.text(-0.16, 1.04, panel, transform=ax.transAxes,
@@ -854,6 +830,8 @@ def main():
               "figures": figures, "data_quality": dq, "provenance": prov,
               "uncertainty": [f["error"] for f in figure_errors],
               "exceptions": figure_errors}
+    if mz:
+        result["missing_zero_tracking"] = mz
 
     (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     (out_dir / "provenance.json").write_text(json.dumps(prov, ensure_ascii=False, indent=2), encoding="utf-8")

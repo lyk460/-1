@@ -51,12 +51,6 @@ publication-grade export — that another person can rerun and check item by ite
 - Data: SQLite (`.db`/`.sqlite`) and/or CSV/TSV; a dictionary with field names,
   semantics, units, types, and roles (group vs measurement vs time vs target).
 
-If case.json does not enumerate the data files or the dictionary, look in the
-input directory for files whose names suggest them (`*.db`, `*.sqlite`, `*.csv`,
-`*.tsv`, `*dictionary*`, `*dict*`, `*metadata*`) and read them; record what you
-found. If a needed item is truly absent, proceed on the available evidence and
-state the limitation — never guess units or semantics.
-
 ## Workflow
 
 ### Phase 0 — Inventory and snapshot
@@ -82,16 +76,23 @@ only if the dictionary says so). Write the chosen figures into
 
 ### Phase 2 — Data definition
 Count missing, outliers (1.5×IQR), and exact-duplicate rows; state how each is
-handled. Reuse the statistics Skill's assumption checks (normality, equal
-variance) when an inference is shown on the figure.
+handled. **Empty/missing cells are never real zeros**: empty cells, missing
+sentinels (NA/N/A/NaN/Null/None/-/?) and unparseable text are dropped
+complete-case and never imputed as 0; a cell that parses as numeric 0 is a
+real zero and stays in the statistics. When the data contains real zeros, the
+engine records a per-column `missing_zero_tracking` ledger (in
+`data_quality` and `result.json`) separating the two, line charts break at
+missing points instead of connecting across them, and every affected figure's
+caption states the policy. Reuse the statistics Skill's assumption checks
+(normality, equal variance) when an inference is shown on the figure.
 
 ### Phase 3 — Chart selection (data × purpose)
 
 | purpose | recommended | avoid and why |
 |---|---|---|
-| compare groups (categorical x, numeric y) | bar (mean±error) or box/violin — raw points overlaid | pie (angles mislead for unordered categories) |
+| compare groups (categorical x, numeric y) | bar (mean±error) or box/violin | pie (angles mislead for unordered categories) |
 | distribution | histogram / violin | bar (loses shape) |
-| correlation (two numeric) | scatter + OLS fit line (r, R², p recorded) | line chart (implies order) |
+| correlation (two numeric) | scatter (+ regression line) | line chart (implies order) |
 | trend over time / ordered x | line with markers | parallel columns (breaks continuity) |
 | composition | stacked bar (only when parts sum to a whole) | pie with many slices |
 
@@ -100,15 +101,9 @@ Record the recommendation AND the reason the alternatives were rejected.
 ### Phase 4 — Encoding and axes
 - Position/length encode the main comparison; use color only for grouping or a
   third variable, shape only for a second categorical channel.
-- Show raw observations: bar/box/violin figures overlay every raw point with
-  deterministic seeded jitter by default (`show_points: false` disables; above
-  2000 points per group the engine subsamples deterministically and says so in
-  the caption).
 - Start bars at zero; for scatter/line let the range include the data.
 - Log-scale only with a stated reason (e.g., orders of magnitude); annotate the
   scale. Never treat a log axis as linear.
-- Correlation heatmaps use a diverging scale centered at 0 (RdBu_r) — a
-  sequential map cannot show sign; the caption records the scale.
 - Many categories → sort by value, rotate labels, or facet; do not cram all into
   one hue.
 
@@ -117,11 +112,6 @@ Record the recommendation AND the reason the alternatives were rejected.
 - Error bars: choose SD / SEM / 95% CI and say which in the caption.
 - Significance: run the right test (t/Welch/Mann-Whitney; ANOVA+Tukey or
   Kruskal-Wallis+Dunn); draw `*`/`**`/`***` marks with the test and alpha stated.
-- The engine writes the summary-statistic definition into every caption: bars
-  state mean ± the chosen error; boxes state median/IQR and the 1.5×IQR whisker
-  rule; violins state the density estimate; histograms record the bin count and
-  bin width; scatter captions record the OLS slope and R² (per-group fits when
-  `hue` is set); heatmaps record the color scale.
 - Caption: what is plotted, n, error-bar definition, test and p, source. The
   caption must stand alone.
 
@@ -200,10 +190,7 @@ declares. When no contract is declared, use:
 
 `scripts/visualize.py` renders the whole pipeline from a `visualization_plan.json`
 (data source, figure list with type/x/y/units/errorbar/panel, export spec), and
-`scripts/verify_figures.py` audits the result against the source data. Figure
-types accept common aliases (`hist`, `boxplot`, `corr`) so a plan never fails on
-naming. Both scripts force UTF-8 output, so captions with ×, ±, R², or CJK
-characters print cleanly on any locale.
+`scripts/verify_figures.py` audits the result against the source data:
 
 ```bash
 python3 scripts/visualize.py --plan visualization_plan.json --work-dir /app/work --out /app/output
